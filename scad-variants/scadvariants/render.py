@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Sequence
 
+_CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
 try:  # Pillow is optional: the watcher still works without the pretty footer.
     from PIL import Image, ImageChops, ImageDraw, ImageFont
     _HAS_PIL = True
@@ -141,6 +143,7 @@ def openscad_version(executable: str) -> str:
             encoding="utf-8",
             errors="replace",
             timeout=20,
+            creationflags=_CREATE_NO_WINDOW,
         )
     except Exception as exc:  # pragma: no cover - environment specific
         return f"unknown ({exc})"
@@ -198,6 +201,7 @@ def _run(
             text=True,
             encoding="utf-8",
             errors="replace",
+            creationflags=_CREATE_NO_WINDOW,
         )
     except OSError as exc:
         return 127, f"{type(exc).__name__}: {exc}"
@@ -214,6 +218,7 @@ def _run(
                 capture_output=True,
                 text=True,
                 timeout=30,
+                creationflags=_CREATE_NO_WINDOW,
             )
         else:
             proc.kill()

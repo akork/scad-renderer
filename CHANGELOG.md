@@ -6,6 +6,12 @@ Technical details, implementation attempts and architecture decisions belong in
 commit bodies, an optional `DEVLOG.md`, or ADRs — not in this file. The format
 follows Keep a Changelog and the project uses semantic versioning.
 
+## [1.3.2] - 2026-12-01
+
+### Fixed
+
+- OpenSCAD no longer opens console windows during rendering.
+
 ## [1.3.1] - 2026-11-27
 
 ### Changed

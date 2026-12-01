@@ -2,7 +2,7 @@
 
 - Version source of truth: `VERSION` at the repository root.
 - Local build counter: `BUILD` at the repository root.
-- Current version: `1.3.1` (`VERSION` 1.3.1, `BUILD` 0).
+- Current version: `1.3.2` (`VERSION` 1.3.2, `BUILD` 0).
 - After each completed local change, increment `BUILD`; display
   `VERSION-dev.BUILD`. Before a release, bump `VERSION`, reset `BUILD` to 0,
   then tag the release.
@@ -10,7 +10,7 @@
   trivial ones. State the test count and result
   (`Tests: 12 core + 17 scad-drop = 29 passed`); if none ran, say why.
   Do not duplicate the changelog.
-- Follow `~/.dsh/AGENTS.md` for version bumps, commits, tags and pushes.
+- Follow the global `git-versioning` skill (`rc\agents\skills`) for version bumps, commits, tags and pushes.
 - Renderer entry point is the Explorer context menu:
   `scad_drop.py --render-file <path>`.
 - There is no permanent folder watcher.
