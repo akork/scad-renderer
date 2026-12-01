@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Iterable, Sequence
 
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+_MANIFOLD_CACHE: dict[str, bool] = {}
 
 try:  # Pillow is optional: the watcher still works without the pretty footer.
     from PIL import Image, ImageChops, ImageDraw, ImageFont
@@ -110,11 +111,41 @@ def _candidate_paths() -> Iterable[Path]:
         yield Path(base) / "OpenSCAD" / "openscad.exe"
         yield Path(base) / "Programs" / "OpenSCAD" / "openscad.exe"
 
-    # Per-user Scoop and machine-wide Chocolatey installs.
+    # Per-user Scoop installations, including nightly builds.
+    for candidate in (Path.home() / "scoop" / "apps").glob(
+        "openscad*/current/openscad.exe"
+    ):
+        if candidate.is_file():
+            yield candidate
+
     yield Path.home() / "scoop" / "shims" / "openscad.exe"
     program_data = os.environ.get("ProgramData")
     if program_data:
         yield Path(program_data) / "chocolatey" / "bin" / "openscad.exe"
+
+
+def supports_manifold(executable: str) -> bool:
+    """Return whether this OpenSCAD accepts the Manifold backend flag."""
+    key = str(Path(executable))
+    cached = _MANIFOLD_CACHE.get(key)
+    if cached is not None:
+        return cached
+    try:
+        proc = subprocess.run(
+            [executable, "--backend=manifold", "--version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=20,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+        output = ((proc.stdout or "") + "\n" + (proc.stderr or "")).lower()
+        result = proc.returncode == 0 and "unrecognised option" not in output
+    except Exception:
+        result = False
+    _MANIFOLD_CACHE[key] = result
+    return result
 
 
 def find_openscad(explicit: str | None = None) -> str:
@@ -126,9 +157,19 @@ def find_openscad(explicit: str | None = None) -> str:
         if found:
             return found
         raise FileNotFoundError(f"OpenSCAD not found: {explicit}")
+
+    candidates: list[str] = []
     for candidate in _candidate_paths():
-        if candidate and candidate.is_file():
-            return str(candidate)
+        if not candidate or not candidate.is_file():
+            continue
+        value = str(candidate)
+        if value in candidates:
+            continue
+        candidates.append(value)
+        if supports_manifold(value):
+            return value
+    if candidates:
+        return candidates[0]
     raise FileNotFoundError(
         "OpenSCAD not found. Install it or pass --openscad PATH."
     )
@@ -497,6 +538,8 @@ def render_variant(
         *_define_args(values),
         short_source,
     ]
+    if supports_manifold(settings.openscad):
+        cmd.insert(1, "--backend=manifold")
     try:
         rc, log = _run(cmd, short_cwd, settings.timeout)
         if log:

@@ -6,6 +6,20 @@ Technical details, implementation attempts and architecture decisions belong in
 commit bodies, an optional `DEVLOG.md`, or ADRs — not in this file. The format
 follows Keep a Changelog and the project uses semantic versioning.
 
+## [1.3.3] - 2026-12-01
+
+### Added
+
+- Automatic Manifold backend detection and use when the installed OpenSCAD
+  supports it.
+- A confirmation warning before rendering with a legacy OpenSCAD backend,
+  including instructions for installing a Manifold-capable version.
+
+### Fixed
+
+- A Manifold-capable OpenSCAD installation is preferred over an older
+  `openscad.exe` found earlier in `PATH`.
+
 ## [1.3.2] - 2026-12-01
 
 ### Fixed

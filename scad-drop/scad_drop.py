@@ -170,6 +170,48 @@ def open_gallery(index: Path) -> None:
         LOG.exception("could not open %s", index)
 
 
+def _confirm_legacy_backend(source: Path) -> bool:
+    """Warn before using CGAL when a Manifold-capable OpenSCAD is absent."""
+    variants_dir = str(APP_ROOT / "scad-variants")
+    if variants_dir not in sys.path:
+        sys.path.insert(0, variants_dir)
+    try:
+        from scadvariants.render import (
+            find_openscad,
+            openscad_version,
+            supports_manifold,
+        )
+
+        executable = find_openscad()
+        if supports_manifold(executable):
+            return True
+        version = openscad_version(executable)
+    except Exception as exc:
+        LOG.exception("OpenSCAD detection failed")
+        show_error(f"OpenSCAD не найден или не запускается:\n\n{exc}")
+        return False
+
+    message = (
+        "OpenSCAD не поддерживает Manifold.\n\n"
+        f"Найден:\n{version}\n{executable}\n\n"
+        "Рендер будет медленным, особенно для сложных моделей.\n\n"
+        "Установите OpenSCAD 2024.09.28 или новее с Manifold "
+        "(или nightly snapshot) либо задайте переменную OPENSCAD "
+        "с путём к новому openscad.exe.\n\n"
+        "Продолжить старый рендер?"
+    )
+    LOG.warning("legacy OpenSCAD backend: %s (%s)", executable, version)
+    if os.name != "nt":
+        return True
+    result = ctypes.windll.user32.MessageBoxW(
+        None,
+        message,
+        "SCAD — медленный рендер",
+        0x00000004 | 0x00000030 | 0x00000100,
+    )
+    return result == 6
+
+
 def render_one_file(
     source: Path,
     tool: Path,
@@ -190,6 +232,8 @@ def render_one_file(
         LOG.error("%s", message)
         show_error(message)
         return 2
+    if not _confirm_legacy_backend(source):
+        return 0
 
     temp_state = renderer_state / f"context-{uuid.uuid4().hex[:8]}"
     temp_state.mkdir(parents=True, exist_ok=True)
