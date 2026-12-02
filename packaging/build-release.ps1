@@ -1,4 +1,4 @@
-﻿param(
+param(
     [switch]$Zip
 )
 
@@ -45,6 +45,30 @@ Copy-Item -LiteralPath (Join-Path $project 'scad-variants\scadvariants\show-toas
 Copy-Item -LiteralPath (Join-Path $project 'scad-drop\vendor\marked.min.js') -Destination $vendor
 Copy-Item -LiteralPath (Join-Path $project 'scad-drop\vendor\marked.LICENSE.md') -Destination $vendor
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'install.ps1') -Destination $out
+
+# C# recent-files helper for the left-click dual list.
+$csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+if (-not (Test-Path -LiteralPath $csc)) {
+    $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework\v4.0.30319\csc.exe'
+}
+if (-not (Test-Path -LiteralPath $csc)) {
+    throw 'C# compiler not found'
+}
+$recentDir = Join-Path $project 'scad-drop\ScadRecent'
+& $csc /nologo /target:winexe `
+    "/out:$(Join-Path $tray 'ScadRecent.exe')" `
+    "/win32manifest:$(Join-Path $recentDir 'ScadRecent.manifest')" `
+    /reference:System.Windows.Forms.dll `
+    /reference:System.Drawing.dll `
+    /reference:System.Core.dll `
+    /reference:System.Web.Extensions.dll `
+    /reference:Microsoft.VisualBasic.dll `
+    (Join-Path $recentDir 'DualList.cs') `
+    (Join-Path $recentDir 'Touchpad.cs') `
+    (Join-Path $recentDir 'ScadRecent.cs')
+if ($LASTEXITCODE -ne 0) {
+    throw "ScadRecent build failed with exit code $LASTEXITCODE"
+}
 
 if ($Zip) {
     $zip = "$out.zip"

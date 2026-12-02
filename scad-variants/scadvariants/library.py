@@ -1,0 +1,342 @@
+#!/usr/bin/env python3
+"""Background library for the SCAD recent-files popup.
+
+Watches the Claude import folder, renders new .scad files, produces
+contact sheets and cached STL previews, and publishes a small JSON index
+for the C# RecentFiles helper.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import msvcrt
+import os
+import shutil
+import subprocess
+import sys
+import time
+import uuid
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+from typing import Any
+
+from .browser import open_in_isolated
+from .gallery_server import ensure_server, viewer_url
+from .paths import app_root
+from .render import find_openscad, supports_manifold
+
+DEFAULT_ROOT = Path.home() / "Downloads" / "Claude"
+STATE_DIR = app_root() / "scad-variants" / "state" / "library"
+INDEX_PATH = STATE_DIR / "index.json"
+LOG_PATH = STATE_DIR / "library.log"
+LOCK_PATH = STATE_DIR / "watcher.lock"
+PREVIEW_DIR = STATE_DIR / "stl-previews"
+VIEWER_DIR = STATE_DIR / "stl-viewers"
+RENDER_STATE = STATE_DIR / "render-state"
+LOG = logging.getLogger("scad-library")
+
+
+def setup_logging() -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    LOG.setLevel(logging.INFO)
+    if not LOG.handlers:
+        handler = RotatingFileHandler(
+            LOG_PATH, maxBytes=2_000_000, backupCount=2, encoding="utf-8"
+        )
+        handler.setFormatter(
+            logging.Formatter("%(asctime)s  %(levelname)-7s  %(message)s")
+        )
+        LOG.addHandler(handler)
+        LOG.propagate = False
+
+
+def _atomic_json(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _digest(path: Path) -> str:
+    h = hashlib.sha256()
+    try:
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                h.update(chunk)
+    except OSError:
+        return ""
+    return h.hexdigest()
+
+
+def _render_dir(root: Path, scad: Path) -> Path:
+    return root / f"{scad.stem}_renders"
+
+
+def _manifest(render_dir: Path) -> dict[str, Any]:
+    try:
+        data = json.loads((render_dir / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _needs_render(scad: Path, render_dir: Path, manifest: dict[str, Any]) -> bool:
+    if not (render_dir / "contact.png").is_file():
+        return True
+    source = (manifest.get("source") or {}).get("sha256") or manifest.get(
+        "source_sha256"
+    )
+    if not source:
+        return True
+    return str(source) != _digest(scad)
+
+
+def _core_command(args: list[str]) -> list[str]:
+    if getattr(sys, "frozen", False):
+        return [sys.executable, "render-core", *args]
+    script = app_root() / "scad-variants" / "scad_variants.py"
+    return [sys.executable, "-u", str(script), *args]
+
+
+def render_scad(root: Path, scad: Path) -> None:
+    RENDER_STATE.mkdir(parents=True, exist_ok=True)
+    command = _core_command(
+        [
+            "--once",
+            "--root",
+            str(root),
+            "--state",
+            str(RENDER_STATE),
+            "--only",
+            scad.name,
+            "--force",
+            "--no-auto-open",
+        ]
+    )
+    LOG.info("render %s", scad)
+    subprocess.run(
+        command,
+        cwd=str(root),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        timeout=1800,
+    )
+
+
+def _valid_png(path: Path) -> bool:
+    try:
+        from PIL import Image
+
+        with Image.open(path) as image:
+            image.verify()
+        return True
+    except Exception:
+        return False
+
+
+def stl_preview(stl: Path) -> Path | None:
+    try:
+        stat = stl.stat()
+    except OSError:
+        return None
+    key = hashlib.sha256(
+        f"{stl.resolve()}|{stat.st_mtime_ns}|{stat.st_size}".encode("utf-8")
+    ).hexdigest()[:20]
+    output = PREVIEW_DIR / f"{key}.png"
+    if output.is_file() and _valid_png(output):
+        return output
+
+    PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
+    tmp_dir = STATE_DIR / "preview-tmp"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    wrapper = tmp_dir / f"{key}.scad"
+    escaped = str(stl.resolve()).replace("\\", "/").replace('"', '\\"')
+    wrapper.write_text(f'import("{escaped}");\n', encoding="utf-8")
+    temp_png = tmp_dir / f"{key}.png"
+    try:
+        executable = find_openscad()
+        cmd = [
+            executable,
+            "-o",
+            str(temp_png),
+            "--imgsize=1000,750",
+            "--viewall",
+            "--autocenter",
+            "--camera=0,0,0,55,0,25,0",
+            "--colorscheme=Tomorrow",
+            "--projection=p",
+        ]
+        if supports_manifold(executable):
+            cmd.insert(1, "--backend=manifold")
+        cmd.append(str(wrapper))
+        subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=180,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except Exception as exc:
+        LOG.warning("STL preview failed for %s: %s", stl, exc)
+    finally:
+        try:
+            wrapper.unlink()
+        except OSError:
+            pass
+    if temp_png.is_file() and _valid_png(temp_png):
+        os.replace(temp_png, output)
+        return output
+    try:
+        temp_png.unlink()
+    except OSError:
+        pass
+    return None
+
+
+def scan(root: Path) -> dict[str, Any]:
+    root = root.expanduser().resolve()
+    scad: list[dict[str, Any]] = []
+    stl: list[dict[str, Any]] = []
+    if root.is_dir():
+        for path in root.glob("*.scad"):
+            if not path.is_file():
+                continue
+            render_dir = _render_dir(root, path)
+            manifest = _manifest(render_dir)
+            contact = render_dir / "contact.png"
+            ready = contact.is_file() and not _needs_render(path, render_dir, manifest)
+            variants = manifest.get("variants") or []
+            scad.append(
+                {
+                    "path": str(path),
+                    "name": path.name,
+                    "mtime": path.stat().st_mtime,
+                    "render_dir": str(render_dir),
+                    "gallery": str(render_dir / "index.html"),
+                    "contact": str(contact) if contact.is_file() else "",
+                    "variants": len(variants),
+                    "status": "ready" if ready else "pending",
+                    "error": manifest.get("error") or "",
+                }
+            )
+        for path in root.glob("*.stl"):
+            if not path.is_file():
+                continue
+            if (root / f"{path.stem}.scad").is_file():
+                continue
+            preview = stl_preview(path)
+            stl.append(
+                {
+                    "path": str(path),
+                    "name": path.name,
+                    "mtime": path.stat().st_mtime,
+                    "size": path.stat().st_size,
+                    "preview": str(preview) if preview else "",
+                    "status": "ready" if preview else "pending",
+                }
+            )
+    scad.sort(key=lambda item: item["mtime"])
+    stl.sort(key=lambda item: item["mtime"])
+    data = {
+        "version": 1,
+        "root": str(root),
+        "updated": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "scad": scad,
+        "stl": stl,
+    }
+    _atomic_json(INDEX_PATH, data)
+    return data
+
+
+def _lock() -> Any:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    handle = LOCK_PATH.open("a+")
+    try:
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        return handle
+    except OSError:
+        handle.close()
+        return None
+
+
+def watch(root: Path, once: bool = False) -> int:
+    setup_logging()
+    lock = _lock()
+    if lock is None:
+        return 0
+    LOG.info("library watcher started: %s", root)
+    try:
+        while True:
+            data = scan(root)
+            for entry in data["scad"]:
+                if entry["status"] == "ready":
+                    continue
+                scad_path = Path(entry["path"])
+                try:
+                    render_scad(root, scad_path)
+                except Exception as exc:
+                    LOG.warning("render failed for %s: %s", scad_path, exc)
+                scan(root)
+            if once:
+                return 0
+            time.sleep(1.5)
+    finally:
+        try:
+            msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+        lock.close()
+        LOG.info("library watcher stopped")
+
+
+def view_stl(path: Path) -> int:
+    path = path.expanduser().resolve()
+    if not path.is_file() or path.suffix.lower() != ".stl":
+        return 2
+    stat = path.stat()
+    key = hashlib.sha256(
+        f"{path}|{stat.st_mtime_ns}|{stat.st_size}".encode("utf-8")
+    ).hexdigest()[:24]
+    folder = VIEWER_DIR / key
+    folder.mkdir(parents=True, exist_ok=True)
+    model = folder / "model.stl"
+    if not model.is_file() or model.stat().st_size != stat.st_size:
+        try:
+            if model.exists():
+                model.unlink()
+            os.link(path, model)
+        except OSError:
+            shutil.copy2(path, model)
+    _atomic_json(
+        folder / "manifest.json",
+        {
+            "version": 1,
+            "source": {"abs": str(path), "rel": path.name},
+            "status": "ok",
+        },
+    )
+    url = viewer_url(folder, "model.stl")
+    open_in_isolated(url, profile_name="browser-profile", app_mode=False)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    root = DEFAULT_ROOT
+    once = False
+    if "--root" in args:
+        index = args.index("--root")
+        if index + 1 < len(args):
+            root = Path(args[index + 1])
+    if "--once" in args:
+        once = True
+    return watch(root, once=once)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -19,7 +19,8 @@ def usage() -> int:
         "usage: SCADRenderer.exe "
         "render-file PATH | render-core ARGS... | gallery ARGS... | "
         "viewer URI | ensure URI | slot URI | slicer URI | serve [--port N] | "
-        "tray | install [--quiet] | uninstall [--quiet] | unregister [--quiet] | "
+        "tray | watch-library [--root DIR] [--once] | view-stl PATH | "
+        "install [--quiet] | uninstall [--quiet] | unregister [--quiet] | "
         "doctor",
         file=sys.stderr,
     )
@@ -125,6 +126,16 @@ def main(argv: list[str] | None = None) -> int:
         return unregister(quiet=quiet, target=target)
     if mode == "tray":
         return launch_tray()
+    if mode == "watch-library":
+        from scadvariants.library import main as library_main
+
+        return library_main(args)
+    if mode == "view-stl":
+        if not args:
+            return 2
+        from scadvariants.library import view_stl
+
+        return view_stl(Path(args[0]))
     if mode == "doctor":
         return doctor()
     if mode in {"version", "--version", "-v"}:

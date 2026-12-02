@@ -2,7 +2,7 @@
 
 - Version source of truth: `VERSION` at the repository root.
 - Local build counter: `BUILD` at the repository root.
-- Current version: `1.4.0` (`VERSION` 1.4.0, `BUILD` 0).
+- Current version: `1.5.0` (`VERSION` 1.5.0, `BUILD` 0).
 - After each completed local change, increment `BUILD`; display
   `VERSION-dev.BUILD`. Before a release, bump `VERSION`, reset `BUILD` to 0,
   then tag the release.
@@ -13,7 +13,7 @@
 - Follow the global `git-versioning` skill (`rc\agents\skills`) for version bumps, commits, tags and pushes.
 - Renderer entry point is the Explorer context menu:
   `scad_drop.py --render-file <path>`.
-- There is no permanent folder watcher.
+- A background library watcher renders new root SCAD files and prepares previews; it is started by the tray.
 - Generated `state/`, browser profiles, renders and `tools/` are ignored by
   Git. Slots default to `%USERPROFILE%\slicer-slots`.
 - Tests:

@@ -54,6 +54,45 @@ $script:MenuFilter = $null
 $script:MenuTimer = $null
 $script:MenuButtonWasDown = $false
 
+function Get-RecentListHelper {
+    $candidates = @(
+        (Join-Path $PSScriptRoot 'ScadRecent.exe'),
+        (Join-Path $script:ProjectRoot 'tray\ScadRecent.exe'),
+        (Join-Path $script:ProjectRoot 'scad-drop\ScadRecent\ScadRecent.exe')
+    )
+    foreach ($candidate in $candidates) {
+        if (Test-Path -LiteralPath $candidate) { return $candidate }
+    }
+    return $null
+}
+
+function Start-LibraryWatcher {
+    if (-not (Test-Path -LiteralPath $script:BackendExe)) { return }
+    $root = Join-Path $env:USERPROFILE 'Downloads\Claude'
+    try {
+        Start-Process -FilePath $script:BackendExe -ArgumentList @('watch-library', '--root', $root) -WindowStyle Hidden -ErrorAction SilentlyContinue
+        Write-TrayLog "library watcher started"
+    } catch {
+        Write-TrayLog ("library watcher failed: " + $_.Exception.Message)
+    }
+}
+
+function Show-RecentLists {
+    $helper = Get-RecentListHelper
+    if (-not $helper) {
+        $script:Menu.Show([System.Windows.Forms.Cursor]::Position)
+        return
+    }
+    $index = Join-Path $script:RendererStateDir 'library\index.json'
+    $root = Join-Path $env:USERPROFILE 'Downloads\Claude'
+    try {
+        Start-Process -FilePath $helper -ArgumentList @('--root', $root, '--index', $index, '--backend', $script:BackendExe) -WindowStyle Hidden | Out-Null
+    } catch {
+        Write-TrayLog ("recent list failed: " + $_.Exception.Message)
+        $script:Menu.Show([System.Windows.Forms.Cursor]::Position)
+    }
+}
+
 function Write-TrayLog([string]$Message) {
     try {
         Add-Content -LiteralPath $script:LogPath -Encoding UTF8 `
@@ -1060,7 +1099,7 @@ $script:NotifyIcon.ContextMenuStrip = $script:Menu
 $script:NotifyIcon.Visible = $true
 $script:NotifyIcon.add_MouseClick({
     if ($_.Button -eq [System.Windows.Forms.MouseButtons]::Left) {
-        $script:Menu.Show([System.Windows.Forms.Cursor]::Position)
+        Show-RecentLists
     }
 })
 Update-TrayTooltip
@@ -1074,6 +1113,7 @@ $timer.add_Tick({
 $timer.Start()
 
 Write-TrayLog 'tray started'
+Start-LibraryWatcher
 Write-TrayLog "notify icon visible=$($script:NotifyIcon.Visible)"
 
 try {

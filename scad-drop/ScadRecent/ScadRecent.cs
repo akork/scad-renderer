@@ -1,0 +1,670 @@
+// SCAD recent-files helper.
+// DualList.cs is adapted from ShotTool (MIT, copyright (c) 2026 akork).
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+using Microsoft.VisualBasic.FileIO;
+
+namespace ScadRecent
+{
+    sealed class FileItem
+    {
+        public string Path;
+        public string Name;
+        public double Mtime;
+        public string Contact;
+        public string Preview;
+        public string Gallery;
+    }
+
+    sealed class EscapeHook : IDisposable
+    {
+        const int WH_KEYBOARD_LL = 13;
+        const int WM_KEYDOWN = 0x0100;
+        const int WM_SYSKEYDOWN = 0x0104;
+        const int VK_ESCAPE = 0x1B;
+        delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
+        [DllImport("user32.dll")]
+        static extern IntPtr SetWindowsHookEx(int idHook, LowLevelKeyboardProc callback, IntPtr module, uint threadId);
+        [DllImport("user32.dll")]
+        static extern bool UnhookWindowsHookEx(IntPtr hook);
+        [DllImport("user32.dll")]
+        static extern IntPtr CallNextHookEx(IntPtr hook, int nCode, IntPtr wParam, IntPtr lParam);
+        [DllImport("kernel32.dll")]
+        static extern IntPtr GetModuleHandle(string name);
+        readonly LowLevelKeyboardProc callback;
+        readonly Action onEscape;
+        IntPtr hook;
+
+        public EscapeHook(Action onEscape)
+        {
+            this.onEscape = onEscape;
+            callback = Callback;
+            hook = SetWindowsHookEx(WH_KEYBOARD_LL, callback, GetModuleHandle(null), 0);
+        }
+
+        IntPtr Callback(int nCode, IntPtr wParam, IntPtr lParam)
+        {
+            if (nCode >= 0 && (wParam == (IntPtr)WM_KEYDOWN || wParam == (IntPtr)WM_SYSKEYDOWN) &&
+                Marshal.ReadInt32(lParam) == VK_ESCAPE)
+            {
+                onEscape();
+                return (IntPtr)1;
+            }
+            return CallNextHookEx(hook, nCode, wParam, lParam);
+        }
+
+        public void Dispose()
+        {
+            if (hook != IntPtr.Zero) { UnhookWindowsHookEx(hook); hook = IntPtr.Zero; }
+        }
+    }
+
+    static class DpiNative
+    {
+        [DllImport("user32.dll")]
+        public static extern bool SetProcessDPIAware();
+        [DllImport("user32.dll")]
+        public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+    }
+
+    /// <summary>Слоистое окно-превью: картинка кладётся в DIB-секцию и композитится DWM целиком.</summary>
+    sealed class PreviewPopup : Form
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        struct POINT
+        {
+            public int X;
+            public int Y;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct SIZE
+        {
+            public int cx;
+            public int cy;
+        }
+
+        [StructLayout(LayoutKind.Sequential, Pack = 1)]
+        struct BLENDFUNCTION
+        {
+            public byte BlendOp;
+            public byte BlendFlags;
+            public byte SourceConstantAlpha;
+            public byte AlphaFormat;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct BITMAPINFOHEADER
+        {
+            public uint biSize;
+            public int biWidth;
+            public int biHeight;
+            public ushort biPlanes;
+            public ushort biBitCount;
+            public uint biCompression;
+            public uint biSizeImage;
+            public int biXPelsPerMeter;
+            public int biYPelsPerMeter;
+            public uint biClrUsed;
+            public uint biClrImportant;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct BITMAPINFO
+        {
+            public BITMAPINFOHEADER bmiHeader;
+            public uint bmiColors;
+        }
+
+        [DllImport("user32.dll")]
+        static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        [DllImport("user32.dll")]
+        static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+        [DllImport("user32.dll")]
+        static extern IntPtr GetDC(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+
+        [DllImport("user32.dll")]
+        static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr hdcDst, ref POINT pptDst, ref SIZE psize,
+            IntPtr hdcSrc, ref POINT pptSrc, int crKey, ref BLENDFUNCTION pblend, int dwFlags);
+
+        [DllImport("gdi32.dll")]
+        static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+
+        [DllImport("gdi32.dll")]
+        static extern bool DeleteDC(IntPtr hdc);
+
+        [DllImport("gdi32.dll")]
+        static extern IntPtr SelectObject(IntPtr hdc, IntPtr h);
+
+        [DllImport("gdi32.dll")]
+        static extern bool DeleteObject(IntPtr hObject);
+
+        [DllImport("gdi32.dll")]
+        static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFO pbmi, uint usage, out IntPtr ppvBits, IntPtr hSection, uint offset);
+
+        [DllImport("kernel32.dll", EntryPoint = "RtlMoveMemory")]
+        static extern void CopyMemory(IntPtr dest, IntPtr src, UIntPtr count);
+
+        const int SW_SHOWNOACTIVATE = 4;
+        static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+        const uint SWP_NOACTIVATE = 0x0010;
+        const uint SWP_SHOWWINDOW = 0x0040;
+        const int SW_HIDE = 0;
+        const int ULW_ALPHA = 2;
+        const byte AC_SRC_OVER = 0;
+        const byte AC_SRC_ALPHA = 1;
+
+        public PreviewPopup()
+        {
+            StartPosition = FormStartPosition.Manual;
+            ShowInTaskbar = false;
+            FormBorderStyle = FormBorderStyle.None;
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ExStyle |= 0x00080000;   // WS_EX_LAYERED
+                cp.ExStyle |= 0x08000000;   // WS_EX_NOACTIVATE
+                cp.ExStyle |= 0x00000080;   // WS_EX_TOOLWINDOW
+                return cp;
+            }
+        }
+
+        public void ShowBitmap(Bitmap bmp)
+        {
+            IntPtr hDib = IntPtr.Zero;
+            IntPtr hdcMem = IntPtr.Zero;
+            IntPtr hdcScreen = IntPtr.Zero;
+            System.Drawing.Imaging.BitmapData data = null;
+            try
+            {
+                data = bmp.LockBits(new Rectangle(0, 0, bmp.Width, bmp.Height),
+                    System.Drawing.Imaging.ImageLockMode.ReadOnly,
+                    System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+
+                BITMAPINFO bmi = new BITMAPINFO();
+                bmi.bmiHeader.biSize = (uint)Marshal.SizeOf(typeof(BITMAPINFOHEADER));
+                bmi.bmiHeader.biWidth = bmp.Width;
+                bmi.bmiHeader.biHeight = -bmp.Height;
+                bmi.bmiHeader.biPlanes = 1;
+                bmi.bmiHeader.biBitCount = 32;
+                bmi.bmiHeader.biCompression = 0;
+
+                IntPtr bits;
+                hDib = CreateDIBSection(IntPtr.Zero, ref bmi, 0, out bits, IntPtr.Zero, 0);
+                if (hDib == IntPtr.Zero) { return; }
+
+                int bytes = Math.Abs(data.Stride) * bmp.Height;
+                CopyMemory(bits, data.Scan0, (UIntPtr)(uint)bytes);
+
+                hdcScreen = GetDC(IntPtr.Zero);
+                hdcMem = CreateCompatibleDC(hdcScreen);
+                IntPtr old = SelectObject(hdcMem, hDib);
+
+                Rectangle area = Screen.FromPoint(Cursor.Position).WorkingArea;
+                POINT ptDst;
+                ptDst.X = area.Left + (area.Width - bmp.Width) / 2;
+                ptDst.Y = area.Top + (int)(area.Height * 0.06);
+                SIZE size;
+                size.cx = bmp.Width;
+                size.cy = bmp.Height;
+                POINT ptSrc;
+                ptSrc.X = 0;
+                ptSrc.Y = 0;
+                BLENDFUNCTION blend;
+                blend.BlendOp = AC_SRC_OVER;
+                blend.BlendFlags = 0;
+                blend.SourceConstantAlpha = 255;
+                blend.AlphaFormat = AC_SRC_ALPHA;
+
+                bool ok = UpdateLayeredWindow(Handle, hdcScreen, ref ptDst, ref size, hdcMem, ref ptSrc, 0, ref blend, ULW_ALPHA);
+
+                SelectObject(hdcMem, old);
+                if (ok)
+                {
+                    SetWindowPos(Handle, HWND_TOPMOST, ptDst.X, ptDst.Y, size.cx, size.cy, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                    ShowWindow(Handle, SW_SHOWNOACTIVATE);
+                }
+                
+            }
+            catch { }
+            finally
+            {
+                if (data != null) bmp.UnlockBits(data);
+                if (hdcMem != IntPtr.Zero) DeleteDC(hdcMem);
+                if (hDib != IntPtr.Zero) DeleteObject(hDib);
+                if (hdcScreen != IntPtr.Zero) ReleaseDC(IntPtr.Zero, hdcScreen);
+            }
+        }
+
+        public void HideImage()
+        {
+            if (IsHandleCreated) ShowWindow(Handle, SW_HIDE);
+        }
+    }
+    sealed class RecentForm : Form
+    {
+        [DllImport("user32.dll")]
+        static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        readonly string root;
+        readonly string indexPath;
+        readonly string backend;
+        readonly DualListControl list = new DualListControl();
+        readonly PreviewPopup preview = new PreviewPopup();
+        readonly TouchpadRaw touchpad;
+        readonly EscapeHook escapeHook;
+        readonly System.Windows.Forms.Timer refresh = new System.Windows.Forms.Timer();
+        readonly System.Windows.Forms.Timer outsideWatch = new System.Windows.Forms.Timer();
+        readonly Dictionary<string, string> previewPaths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        string signature = "";
+
+        public RecentForm(string root, string indexPath, string backend)
+        {
+            this.root = root;
+            this.indexPath = indexPath;
+            this.backend = backend;
+            Text = "SCAD — последние файлы";
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            AutoScaleMode = AutoScaleMode.None;
+            BackColor = SystemColors.Menu;
+            Padding = Padding.Empty;
+            KeyPreview = true;
+            TopMost = true;
+
+            list.LeftHeader = "SCAD";
+            list.RightHeader = "STL";
+            list.LeftFolder = root;
+            list.RightFolder = root;
+            list.RowCount = 10;
+            list.Hover = ShowPreview;
+            list.Open = OpenFile;
+            list.Copy = CopyPath;
+            list.Reveal = Reveal;
+            list.TerminalReveal = TerminalReveal;
+            list.Delete = DeleteFile;
+            list.DeleteSelected = DeleteSelected;
+            list.SwipeDelete = DeleteFile;
+            list.SwipeCopy = CopyPath;
+            list.OpenSelected = OpenSelected;
+            try
+            {
+                touchpad = new TouchpadRaw(Path.Combine(Path.GetTempPath(), "ScadRecent-touchpad.log"));
+                touchpad.TwoFingerMoved += delegate(int dx) { list.ApplySwipeDelta((int)Math.Round(dx * 0.35)); };
+                touchpad.TwoFingerEnded += delegate { list.EndSwipe(); };
+                touchpad.Start();
+                list.PadButtonDown = delegate { return touchpad.ButtonDown; };
+            }
+            catch { }
+            list.LeftHeaderClick = OpenFolder;
+            list.RightHeaderClick = OpenFolder;
+            Controls.Add(list);
+            LoadData();
+            list.Measure();
+            ClientSize = list.Size;
+            list.Dock = DockStyle.Fill;
+            try
+            {
+                using (var path = Rounded.Rect(0, 0, ClientSize.Width, ClientSize.Height, 18))
+                    Region = new Region(path);
+            }
+            catch { }
+
+            refresh.Interval = 1500;
+            refresh.Tick += delegate { ReloadIfChanged(); };
+            refresh.Start();
+            escapeHook = new EscapeHook(delegate { if (Visible) BeginInvoke((Action)Close); });
+
+            outsideWatch.Interval = 200;
+            outsideWatch.Tick += delegate
+            {
+                if (!Visible) return;
+                if (ActiveForm != this && !preview.Visible) Close();
+            };
+            outsideWatch.Start();
+
+            KeyDown += delegate(object sender, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Enter) OpenSelected();
+            };
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData == Keys.Escape) { Close(); return true; }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            var screen = Screen.FromPoint(Cursor.Position).WorkingArea;
+            const int bottomGap = 12;
+            int left = Cursor.Position.X - Width / 2;
+            int top = Cursor.Position.Y - Height - 10;
+            if (left < screen.Left) left = screen.Left;
+            if (top < screen.Top) top = screen.Top;
+            if (left + Width > screen.Right) left = screen.Right - Width;
+            if (top + Height > screen.Bottom - bottomGap)
+                top = screen.Bottom - Height - bottomGap;
+            Location = new Point(left, top);
+            StartWatcher();
+        }
+
+        void StartWatcher()
+        {
+            if (!File.Exists(backend)) return;
+            try
+            {
+                var info = new ProcessStartInfo(backend, "watch-library --root \"" + root + "\"");
+                info.CreateNoWindow = true;
+                info.WindowStyle = ProcessWindowStyle.Hidden;
+                info.UseShellExecute = false;
+                Process.Start(info);
+            }
+            catch { }
+        }
+
+        void OpenFolder()
+        {
+            try { Process.Start("explorer.exe", "\"" + root + "\""); } catch { }
+            Close();
+        }
+
+        void ReloadIfChanged()
+        {
+            try
+            {
+                string stamp = File.Exists(indexPath) ? File.GetLastWriteTimeUtc(indexPath).Ticks.ToString() : "";
+                if (stamp == signature) return;
+                signature = stamp;
+                LoadData();
+            }
+            catch { }
+        }
+
+        void LoadData()
+        {
+            var scad = new List<FileItem>();
+            var stl = new List<FileItem>();
+            try
+            {
+                if (File.Exists(indexPath))
+                {
+                    var json = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(indexPath));
+                    scad = ReadItems(json, "scad");
+                    stl = ReadItems(json, "stl");
+                }
+            }
+            catch { }
+            if (scad.Count == 0 && stl.Count == 0) ScanFallback(scad, stl);
+            scad = scad.OrderByDescending(x => x.Mtime).Take(list.RowCount).ToList();
+            stl = stl.OrderByDescending(x => x.Mtime).Take(list.RowCount).ToList();
+            previewPaths.Clear();
+            foreach (var item in scad) if (!string.IsNullOrEmpty(item.Contact)) previewPaths[item.Path] = item.Contact;
+            foreach (var item in stl) if (!string.IsNullOrEmpty(item.Preview)) previewPaths[item.Path] = item.Preview;
+            var selected = new HashSet<string>(list.Selected, StringComparer.OrdinalIgnoreCase);
+            list.LeftFiles = scad.Select(x => x.Path).ToList();
+            list.RightFiles = stl.Select(x => x.Path).ToList();
+            list.SetFiles(list.LeftFiles, list.RightFiles);
+            list.Selected.Clear();
+            foreach (var path in selected)
+                if (list.LeftFiles.Contains(path, StringComparer.OrdinalIgnoreCase) ||
+                    list.RightFiles.Contains(path, StringComparer.OrdinalIgnoreCase))
+                    list.Selected.Add(path);
+            list.Invalidate();
+        }
+
+        static List<FileItem> ReadItems(Dictionary<string, object> json, string key)
+        {
+            var result = new List<FileItem>();
+            object raw;
+            if (!json.TryGetValue(key, out raw)) return result;
+            var rows = raw as object[];
+            if (rows == null) return result;
+            foreach (var row in rows)
+            {
+                var map = row as Dictionary<string, object>;
+                if (map == null) continue;
+                result.Add(new FileItem
+                {
+                    Path = TextValue(map, "path"),
+                    Name = TextValue(map, "name"),
+                    Mtime = Number(map, "mtime"),
+                    Contact = TextValue(map, "contact"),
+                    Preview = TextValue(map, "preview"),
+                    Gallery = TextValue(map, "gallery"),
+                });
+            }
+            return result;
+        }
+
+        static string TextValue(Dictionary<string, object> map, string key)
+        {
+            object value;
+            return map.TryGetValue(key, out value) && value != null ? value.ToString() : "";
+        }
+
+        static double Number(Dictionary<string, object> map, string key)
+        {
+            object value;
+            double number;
+            return map.TryGetValue(key, out value) && value != null && double.TryParse(value.ToString(), out number) ? number : 0;
+        }
+
+        void ScanFallback(List<FileItem> scad, List<FileItem> stl)
+        {
+            if (!Directory.Exists(root)) return;
+            foreach (var path in Directory.GetFiles(root, "*.scad"))
+            {
+                var renderDir = Path.Combine(root, Path.GetFileNameWithoutExtension(path) + "_renders");
+                var contact = Path.Combine(renderDir, "contact.png");
+                scad.Add(new FileItem { Path = path, Name = Path.GetFileName(path), Mtime = File.GetLastWriteTime(path).ToUniversalTime().Subtract(new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds, Contact = File.Exists(contact) ? contact : "", Gallery = Path.Combine(renderDir, "index.html") });
+            }
+            foreach (var path in Directory.GetFiles(root, "*.stl"))
+            {
+                if (File.Exists(Path.Combine(root, Path.GetFileNameWithoutExtension(path) + ".scad"))) continue;
+                stl.Add(new FileItem { Path = path, Name = Path.GetFileName(path), Mtime = File.GetLastWriteTime(path).ToUniversalTime().Subtract(new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds });
+            }
+        }
+
+        void ShowPreview(string path)
+        {
+            if (string.IsNullOrEmpty(path)) { preview.HideImage(); return; }
+            string imagePath;
+            if (!previewPaths.TryGetValue(path, out imagePath) || !File.Exists(imagePath))
+            {
+                preview.HideImage();
+                return;
+            }
+            try
+            {
+                using (var stream = new FileStream(imagePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                using (var source = Image.FromStream(stream))
+                {
+                    var area = Screen.FromPoint(Cursor.Position).WorkingArea;
+                    int maxW = Math.Max(200, (int)(area.Width * 0.66));
+                    int maxH = Math.Max(150, (int)(area.Height * 0.60));
+                    double k = Math.Min((double)maxW / source.Width, (double)maxH / source.Height);
+                    int w = Math.Max(80, (int)(source.Width * k));
+                    int h = Math.Max(60, (int)(source.Height * k));
+                    int bw = Math.Max(5, w / 260);
+                    int radius = Math.Max(6, w / 120);
+                    using (var scaled = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+                    using (var g = Graphics.FromImage(scaled))
+                    {
+                        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+                        g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
+                        using (var round = Rounded.Rect(bw / 2f, bw / 2f, w - bw, h - bw, radius))
+                        {
+                            g.SetClip(round);
+                            g.DrawImage(source, 0, 0, w, h);
+                            g.ResetClip();
+                            using (var pen = new Pen(Color.FromArgb(255, 140, 40, 40), bw))
+                                g.DrawPath(pen, round);
+                        }
+                        preview.ShowBitmap(scaled);
+                    }
+                }
+            }
+            catch { preview.HideImage(); }
+        }
+
+        void OpenFile(string path, bool fromLeft)
+        {
+            if (fromLeft)
+            {
+                var item = list.LeftFiles.Contains(path) ? path : path;
+                var renderDir = Path.Combine(root, Path.GetFileNameWithoutExtension(item) + "_renders");
+                var gallery = Path.Combine(renderDir, "index.html");
+                if (File.Exists(gallery)) Launch("gallery", gallery);
+                else Launch("render-file", item);
+            }
+            else
+            {
+                Launch("view-stl", path);
+            }
+            Close();
+        }
+
+        void OpenSelected()
+        {
+            var files = list.Selected.Count > 0
+                ? list.Selected.ToList()
+                : list.LeftFiles.Concat(list.RightFiles).ToList();
+            foreach (var path in files)
+            {
+                if (list.LeftFiles.Contains(path)) OpenFileNoClose(path, true);
+                else if (list.RightFiles.Contains(path)) OpenFileNoClose(path, false);
+            }
+            Close();
+        }
+
+        void OpenFileNoClose(string path, bool fromLeft)
+        {
+            if (fromLeft)
+            {
+                var renderDir = Path.Combine(root, Path.GetFileNameWithoutExtension(path) + "_renders");
+                var gallery = Path.Combine(renderDir, "index.html");
+                if (File.Exists(gallery)) Launch("gallery", gallery);
+                else Launch("render-file", path);
+            }
+            else Launch("view-stl", path);
+        }
+
+        void Launch(string mode, string path)
+        {
+            if (!File.Exists(backend)) return;
+            try
+            {
+                var info = new ProcessStartInfo(backend);
+                info.Arguments = mode + " \"" + path + "\"";
+                info.UseShellExecute = false;
+                info.CreateNoWindow = true;
+                info.WindowStyle = ProcessWindowStyle.Hidden;
+                Process.Start(info);
+            }
+            catch { }
+        }
+
+        void CopyPath(string path)
+        {
+            try { Clipboard.SetText(path); } catch { }
+        }
+
+        void Reveal(string path)
+        {
+            try { Process.Start("explorer.exe", "/select,\"" + path + "\""); } catch { }
+            Close();
+        }
+
+        void TerminalReveal(string path)
+        {
+            try { Clipboard.SetText(Path.GetFileName(path)); } catch { }
+            try { Process.Start("wt.exe", "-w 0 new-tab -d \"" + Path.GetDirectoryName(path) + "\""); }
+            catch { try { Process.Start("cmd.exe", "/K cd /d \"" + Path.GetDirectoryName(path) + "\""); } catch { } }
+            Close();
+        }
+
+        void DeleteFile(string path)
+        {
+            try
+            {
+                FileSystem.DeleteFile(path, UIOption.OnlyErrorDialogs, RecycleOption.SendToRecycleBin);
+                LoadData();
+            }
+            catch { }
+        }
+
+        void DeleteSelected()
+        {
+            foreach (var path in list.Selected.ToList())
+            {
+                try { FileSystem.DeleteFile(path, UIOption.OnlyErrorDialogs, RecycleOption.SendToRecycleBin); } catch { }
+            }
+            list.Selected.Clear();
+            LoadData();
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            refresh.Stop();
+            outsideWatch.Stop();
+            if (escapeHook != null) escapeHook.Dispose();
+            preview.HideImage();
+            preview.Dispose();
+            if (touchpad != null) touchpad.Dispose();
+            base.OnFormClosed(e);
+        }
+    }
+
+    static class Program
+    {
+        [STAThread]
+        static void Main(string[] args)
+        {
+            try { DpiNative.SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { }
+            try { DpiNative.SetProcessDPIAware(); } catch { }
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "Claude");
+            string index = "";
+            string backend = "";
+            for (int i = 0; i + 1 < args.Length; i++)
+            {
+                if (args[i] == "--root") root = args[++i];
+                else if (args[i] == "--index") index = args[++i];
+                else if (args[i] == "--backend") backend = args[++i];
+            }
+            if (index == "") index = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "index.json");
+            if (backend == "") backend = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "SCADRenderer.exe");
+            bool created;
+            using (var mutex = new Mutex(true, @"Local\ScadRecentList", out created))
+            {
+                if (!created) return;
+                Application.Run(new RecentForm(root, index, backend));
+            }
+        }
+    }
+}

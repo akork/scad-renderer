@@ -41,3 +41,7 @@ tools/
 *.tmp
 *.zip
 .tmp*
+
+# C# helper build output
+scad-drop/ScadRecent/*.exe
+scad-drop/ScadRecent/*.pdb

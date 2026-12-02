@@ -6,6 +6,25 @@ Technical details, implementation attempts and architecture decisions belong in
 commit bodies, an optional `DEVLOG.md`, or ADRs — not in this file. The format
 follows Keep a Changelog and the project uses semantic versioning.
 
+## [1.5.0] - 2026-12-02
+
+### Added
+
+- Left-clicking the tray opens a two-column list of the newest root `.scad`
+  and `.stl` files from `Downloads\Claude`.
+- The list supports hover previews, multi-selection, drag-and-drop, an
+  "Open all" button, Escape/outside-click closing, and the same file actions
+  and swipe gestures as ShotTool.
+- A background watcher renders new or changed SCAD files, builds contact
+  sheets for all their variants, and caches STL preview images.
+- STL files from the list open directly in the 3D viewer; SCAD files open
+  their gallery.
+
+### Fixed
+
+- The recent-files window follows ShotTool's DPI-aware sizing and preview
+  geometry, and stays slightly above the taskbar.
+
 ## [1.4.0] - 2026-12-02
 
 ### Added
