@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from .paths import app_root
+from .theme import ACCENT, ACCENT_SOFT
 
 APP_ROOT = app_root()
 WORKSPACE_DIR = APP_ROOT
@@ -333,7 +334,7 @@ def write_slots_page() -> None:
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Слоты слайсеров</title>
 <style>
-:root {{ --line:#e2e8f0; --muted:#64748b; --accent:#0f766e; }}
+:root {{ --line:#e2e8f0; --muted:#64748b; --accent:#0E8F93; }}
 * {{ box-sizing:border-box; }}
 body {{ margin:0; background:#f4f6f9; color:#111827; font-family:"Segoe UI",system-ui,sans-serif; }}
 .wrap {{ max-width:1100px; margin:0 auto; padding:30px 28px 70px; }}
@@ -347,7 +348,7 @@ tr:last-child td {{ border-bottom:0; }}
 .path {{ font-family:Consolas,monospace; font-size:12px; word-break:break-all; }}
 .src {{ color:var(--muted); font-size:11px; margin-top:4px; word-break:break-all; }}
 .nowrap {{ white-space:nowrap; color:var(--muted); }}
-.copy {{ border:1px solid #99f6e4; background:#f0fdfa; color:var(--accent); border-radius:8px; padding:7px 10px; font:inherit; font-size:12px; font-weight:700; cursor:pointer; }}
+.copy {{ border:1px solid #D7F4F4; background:#D7F4F4; color:var(--accent); border-radius:8px; padding:7px 10px; font:inherit; font-size:12px; font-weight:700; cursor:pointer; }}
 .copy:hover {{ background:#ccfbf1; }}
 .actions {{ display:flex; flex-wrap:wrap; gap:6px; }}
 .del {{ border:1px solid #fecaca; background:#fef2f2; color:#b91c1c; border-radius:8px; padding:7px 10px; font:inherit; font-size:12px; font-weight:700; cursor:pointer; }}
@@ -388,6 +389,8 @@ function deleteSlot(slicer, name) {{
     '&slicer=' + encodeURIComponent(slicer);
 }}
 </script></body></html>"""
+    html = html.replace("--accent:#0E8F93", f"--accent:{ACCENT}")
+    html = html.replace("#D7F4F4", ACCENT_SOFT)
     root = slots_root()
     try:
         root.mkdir(parents=True, exist_ok=True)

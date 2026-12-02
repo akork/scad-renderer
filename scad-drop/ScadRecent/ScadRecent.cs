@@ -1,12 +1,15 @@
 // SCAD recent-files helper.
 // DualList.cs is adapted from ShotTool (MIT, copyright (c) 2026 akork).
 using System;
+using System.Collections;
 using System.Collections.Generic;
+using System.Collections.Specialized;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
@@ -276,12 +279,17 @@ namespace ScadRecent
         readonly System.Windows.Forms.Timer outsideWatch = new System.Windows.Forms.Timer();
         readonly Dictionary<string, string> previewPaths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         string signature = "";
+        int anchorTop;
+        int anchorX;
 
-        public RecentForm(string root, string indexPath, string backend)
+        public RecentForm(string root, string indexPath, string backend, int anchorTop, int anchorX)
         {
             this.root = root;
+            Theme.Load(Path.GetDirectoryName(backend));
             this.indexPath = indexPath;
             this.backend = backend;
+            this.anchorTop = anchorTop;
+            this.anchorX = anchorX;
             Text = "SCAD — последние файлы";
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
@@ -299,13 +307,13 @@ namespace ScadRecent
             list.RowCount = 10;
             list.Hover = ShowPreview;
             list.Open = OpenFile;
-            list.Copy = CopyPath;
+            list.Copy = CopyFile;
             list.Reveal = Reveal;
             list.TerminalReveal = TerminalReveal;
             list.Delete = DeleteFile;
             list.DeleteSelected = DeleteSelected;
             list.SwipeDelete = DeleteFile;
-            list.SwipeCopy = CopyPath;
+            list.SwipeCopy = CopyFileSilent;
             list.OpenSelected = OpenSelected;
             try
             {
@@ -332,7 +340,8 @@ namespace ScadRecent
 
             refresh.Interval = 1500;
             refresh.Tick += delegate { ReloadIfChanged(); };
-            refresh.Start();
+            // The library index changes independently; never rebuild the list
+            // while the window is open, because SetFiles resets an active swipe.
             escapeHook = new EscapeHook(delegate { if (Visible) BeginInvoke((Action)Close); });
 
             outsideWatch.Interval = 200;
@@ -359,14 +368,13 @@ namespace ScadRecent
         {
             base.OnShown(e);
             var screen = Screen.FromPoint(Cursor.Position).WorkingArea;
-            const int bottomGap = 12;
-            int left = Cursor.Position.X - Width / 2;
-            int top = Cursor.Position.Y - Height - 10;
+            int left = anchorX > 0 ? anchorX - Width / 2 : Cursor.Position.X - Width / 2;
+            int top = anchorTop > 0 ? anchorTop - Height - 10 : Cursor.Position.Y - Height - 10;
             if (left < screen.Left) left = screen.Left;
             if (top < screen.Top) top = screen.Top;
             if (left + Width > screen.Right) left = screen.Right - Width;
-            if (top + Height > screen.Bottom - bottomGap)
-                top = screen.Bottom - Height - bottomGap;
+            if (top + Height > screen.Bottom)
+                top = screen.Bottom - Height;
             Location = new Point(left, top);
             StartWatcher();
         }
@@ -393,6 +401,7 @@ namespace ScadRecent
 
         void ReloadIfChanged()
         {
+            if (list.SwipeActive) return;
             try
             {
                 string stamp = File.Exists(indexPath) ? File.GetLastWriteTimeUtc(indexPath).Ticks.ToString() : "";
@@ -440,7 +449,7 @@ namespace ScadRecent
             var result = new List<FileItem>();
             object raw;
             if (!json.TryGetValue(key, out raw)) return result;
-            var rows = raw as object[];
+            var rows = raw as System.Collections.IEnumerable;
             if (rows == null) return result;
             foreach (var row in rows)
             {
@@ -492,7 +501,8 @@ namespace ScadRecent
         {
             if (string.IsNullOrEmpty(path)) { preview.HideImage(); return; }
             string imagePath;
-            if (!previewPaths.TryGetValue(path, out imagePath) || !File.Exists(imagePath))
+            bool found = previewPaths.TryGetValue(path, out imagePath);
+            if (!found || !File.Exists(imagePath))
             {
                 preview.HideImage();
                 return;
@@ -521,7 +531,7 @@ namespace ScadRecent
                             g.SetClip(round);
                             g.DrawImage(source, 0, 0, w, h);
                             g.ResetClip();
-                            using (var pen = new Pen(Color.FromArgb(255, 140, 40, 40), bw))
+                            using (var pen = new Pen(Color.FromArgb(255, Theme.Accent.R, Theme.Accent.G, Theme.Accent.B), bw))
                                 g.DrawPath(pen, round);
                         }
                         preview.ShowBitmap(scaled);
@@ -573,6 +583,25 @@ namespace ScadRecent
             else Launch("view-stl", path);
         }
 
+        void Notify(string body, bool error = false)
+        {
+            try
+            {
+                string appRoot = Path.GetDirectoryName(backend);
+                string dir = Path.Combine(appRoot, "scad-variants", "state", "notifications");
+                Directory.CreateDirectory(dir);
+                var payload = new Dictionary<string, object>
+                {
+                    { "title", "SCAD Render" },
+                    { "body", body },
+                    { "icon", error ? "error" : "info" }
+                };
+                File.WriteAllText(Path.Combine(dir, Guid.NewGuid().ToString("N") + ".json"),
+                    new JavaScriptSerializer().Serialize(payload), new UTF8Encoding(false));
+            }
+            catch { }
+        }
+
         void Launch(string mode, string path)
         {
             if (!File.Exists(backend)) return;
@@ -585,12 +614,30 @@ namespace ScadRecent
                 info.WindowStyle = ProcessWindowStyle.Hidden;
                 Process.Start(info);
             }
+            catch (Exception ex) { Notify("Не удалось открыть: " + ex.Message, true); }
+        }
+
+        void CopyFile(string path)
+        {
+            try
+            {
+                var files = new StringCollection();
+                files.Add(path);
+                Clipboard.SetFileDropList(files);
+                Notify("Файл в буфере: " + Path.GetFileName(path));
+            }
             catch { }
         }
 
-        void CopyPath(string path)
+        void CopyFileSilent(string path)
         {
-            try { Clipboard.SetText(path); } catch { }
+            try
+            {
+                var files = new StringCollection();
+                files.Add(path);
+                Clipboard.SetFileDropList(files);
+            }
+            catch { }
         }
 
         void Reveal(string path)
@@ -614,14 +661,31 @@ namespace ScadRecent
                 FileSystem.DeleteFile(path, UIOption.OnlyErrorDialogs, RecycleOption.SendToRecycleBin);
                 LoadData();
             }
-            catch { }
+            catch { Notify("Не удалось удалить: " + Path.GetFileName(path), true); }
         }
 
         void DeleteSelected()
         {
+            if (list.Selected.Count == 0)
+            {
+                Notify("Ничего не выбрано");
+                return;
+            }
+
+            int deleted = 0;
             foreach (var path in list.Selected.ToList())
             {
-                try { FileSystem.DeleteFile(path, UIOption.OnlyErrorDialogs, RecycleOption.SendToRecycleBin); } catch { }
+                try
+                {
+                    FileSystem.DeleteFile(path, UIOption.OnlyErrorDialogs, RecycleOption.SendToRecycleBin);
+                    if (!File.Exists(path)) deleted++;
+                }
+                catch { }
+            }
+            if (deleted == 0)
+            {
+                Notify("Не удалось удалить", true);
+                return;
             }
             list.Selected.Clear();
             LoadData();
@@ -651,11 +715,14 @@ namespace ScadRecent
             string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "Claude");
             string index = "";
             string backend = "";
+            int anchorTop = 0, anchorX = 0;
             for (int i = 0; i + 1 < args.Length; i++)
             {
                 if (args[i] == "--root") root = args[++i];
                 else if (args[i] == "--index") index = args[++i];
                 else if (args[i] == "--backend") backend = args[++i];
+                else if (args[i] == "--anchor-top") int.TryParse(args[++i], out anchorTop);
+                else if (args[i] == "--anchor-x") int.TryParse(args[++i], out anchorX);
             }
             if (index == "") index = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "index.json");
             if (backend == "") backend = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "SCADRenderer.exe");
@@ -663,7 +730,7 @@ namespace ScadRecent
             using (var mutex = new Mutex(true, @"Local\ScadRecentList", out created))
             {
                 if (!created) return;
-                Application.Run(new RecentForm(root, index, backend));
+                Application.Run(new RecentForm(root, index, backend, anchorTop, anchorX));
             }
         }
     }

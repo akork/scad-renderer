@@ -13,6 +13,7 @@ from typing import Any
 from urllib.parse import quote
 
 from .slots import SLICER_LABELS, load_all_slots, slots_page_path, write_slots_page
+from .theme import ACCENT, ACCENT_DARK, ACCENT_SOFT
 
 try:
     from zoneinfo import ZoneInfo
@@ -29,8 +30,9 @@ _CSS = r"""
   --line: #e2e8f0;
   --ink: #111827;
   --muted: #64748b;
-  --accent: #0f766e;
-  --accent-soft: #ccfbf1;
+  --accent: #0E8F93;
+  --accent-dark: #0A6E71;
+  --accent-soft: #D7F4F4;
   --warn: #b45309;
   --warn-soft: #fef3c7;
   --bad: #b91c1c;
@@ -53,9 +55,9 @@ a:hover { text-decoration: underline; }
 }
 .hero h1 { margin: 0 0 8px; font-size: 32px; letter-spacing: -.02em; }
 .hero p { margin: 0; color: #cbd5e1; max-width: 780px; }
-.hero .meta { text-align: right; color: #99f6e4; font-size: 13px; white-space: nowrap; }
+.hero .meta { text-align: right; color: var(--accent-soft); font-size: 13px; white-space: nowrap; }
 .btn {
-  display: inline-flex; align-items: center; gap: 8px; border: 1px solid #99f6e4;
+  display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--accent-soft);
   color: #ccfbf1; background: rgba(255,255,255,.05); border-radius: 999px;
   padding: 9px 16px; font: inherit; font-size: 14px; cursor: pointer;
 }
@@ -88,7 +90,7 @@ a:hover { text-decoration: underline; }
   padding: 2px 7px; font-size: 12px; color: #334155; background: #f8fafc;
 }
 .chip b { color: #0f172a; }
-.chip.stl { color: #0f766e; border-color: #99f6e4; background: #f0fdfa; font-weight: 700; }
+.chip.stl { color: var(--accent); border-color: var(--accent-soft); background: var(--accent-soft); font-weight: 700; }
 .source-head {
   margin-top: 22px; background: var(--panel); border: 1px solid var(--line);
   border-radius: 16px; padding: 20px 22px;
@@ -158,7 +160,7 @@ body.code-mode #source-panel {
 #source-code .tok-str { color: #86efac; }
 #source-code .tok-num { color: #fbbf24; }
 #source-code .tok-kw { color: #67e8f9; font-weight: 600; }
-.btn.active-code { border-color: #0f766e !important; background: #0f766e !important; color: #fff !important; }
+.btn.active-code { border-color: var(--accent) !important; background: var(--accent) !important; color: #fff !important; }
 .toolbar { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-top: 22px; }
 .toolbar .crumbs { color: var(--muted); font-size: 13px; }
 .copy-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
@@ -170,10 +172,10 @@ body.code-mode #source-panel {
 .copy-btn:hover { border-color: #94a3b8; background: #f8fafc; }
 .copy-path {
   display: block; width: 100%; border: 0; border-top: 1px solid var(--line);
-  background: #0f766e; color: #fff; padding: 11px 12px;
+  background: var(--accent); color: #fff; padding: 11px 12px;
   font: inherit; font-size: 13px; font-weight: 700; cursor: pointer;
 }
-.copy-path:hover { background: #115e59; }
+.copy-path:hover { background: var(--accent-dark); }
 .slot-box { display: flex; flex-direction: column; }
 .slot-pills {
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
@@ -187,24 +189,24 @@ body.code-mode #source-panel {
 }
 .slot-pill:hover { border-color: #94a3b8; }
 .slot-pill[hidden] { display: none; }
-.slot-pill.active { border-color: #0f766e; background: #0f766e; color: #fff; }
+.slot-pill.active { border-color: var(--accent); background: var(--accent); color: #fff; }
 .slot-more {
   width: 30px; height: 30px; margin-left: auto; border: 1px solid #cbd5e1;
   border-radius: 50%; background: #fff; color: #334155; font: inherit;
   font-size: 16px; line-height: 1; cursor: pointer; flex: 0 0 auto;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.slot-more:hover { border-color: #0f766e; color: #0f766e; }
-.slot-more.active { background: #0f766e; border-color: #0f766e; color: #fff; width: auto; border-radius: 999px; padding: 0 9px; }
+.slot-more:hover { border-color: var(--accent); color: var(--accent); }
+.slot-more.active { background: var(--accent); border-color: var(--accent); color: #fff; width: auto; border-radius: 999px; padding: 0 9px; }
 .slot-empty { color: #94a3b8; font-size: 11px; }
 .slot-value { display: none; }
 .slot-send {
   display: block; width: 100%; border: 0; border-top: 1px solid var(--line);
-  background: #0f766e; color: #fff; padding: 22px 14px;
+  background: var(--accent); color: #fff; padding: 22px 14px;
   font: inherit; font-size: 15px; font-weight: 700; cursor: pointer;
   line-height: 1.2; min-height: 70px;
 }
-.slot-send:hover { background: #115e59; }
+.slot-send:hover { background: var(--accent-dark); }
 .slicer-box { display: flex; flex-direction: column; }
 .slicer-pills {
   display: flex; flex-wrap: wrap; gap: 6px; padding: 9px 12px;
@@ -216,15 +218,15 @@ body.code-mode #source-panel {
   font-weight: 650; cursor: pointer;
 }
 .slicer-pill:hover { border-color: #94a3b8; }
-.slicer-pill.active { border-color: #0f766e; background: #0f766e; color: #fff; }
+.slicer-pill.active { border-color: var(--accent); background: var(--accent); color: #fff; }
 .slicer-value { display: none; }
 .open-slicer {
   display: block; width: 100%; border: 0; border-top: 1px solid var(--line);
-  background: #0f766e; color: #fff; padding: 22px 14px;
+  background: var(--accent); color: #fff; padding: 22px 14px;
   font: inherit; font-size: 15px; font-weight: 700; cursor: pointer;
   line-height: 1.2; min-height: 70px;
 }
-.open-slicer:hover { background: #115e59; }
+.open-slicer:hover { background: var(--accent-dark); }
 #slot-dialog {
   width: min(440px, 92vw); border: 1px solid var(--line); border-radius: 14px;
   padding: 18px; background: #fff; color: var(--ink);
@@ -236,7 +238,7 @@ body.code-mode #source-panel {
   border: 1px solid #cbd5e1; border-radius: 999px; background: #fff;
   color: #334155; padding: 7px 12px; font: inherit; font-size: 12px; cursor: pointer;
 }
-.slot-dialog-item.active { background: #0f766e; border-color: #0f766e; color: #fff; }
+.slot-dialog-item.active { background: var(--accent); border-color: var(--accent); color: #fff; }
 #slot-dialog-new { display: flex; gap: 6px; margin-top: 14px; }
 #slot-new-name {
   flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 8px;
@@ -268,7 +270,7 @@ body.image-open { overflow: hidden; }
   background: rgba(2, 6, 23, .78); color: #fff; cursor: zoom-in;
   box-shadow: 0 2px 8px rgba(0,0,0,.2);
 }
-.thumb-expand:hover { background: #0f766e; }
+.thumb-expand:hover { background: var(--accent); }
 .thumb-expand svg { width: 24px; height: 24px; }
 #viewer-overlay {
   position: fixed; inset: 0; z-index: 9100; display: none;
@@ -286,7 +288,7 @@ body.image-open { overflow: hidden; }
   border-radius: 50%; background: rgba(2, 6, 23, .8); color: #fff;
   font-size: 24px; line-height: 1; cursor: pointer;
 }
-#viewer-overlay-close:hover { background: #0f766e; }
+#viewer-overlay-close:hover { background: var(--accent); }
 body.viewer-open { overflow: hidden; }
 #copy-toast {
   position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
@@ -303,6 +305,10 @@ body.viewer-open { overflow: hidden; }
   .hero h1 { font-size: 25px; }
 }
 """
+_CSS = _CSS.replace("--accent: #0E8F93;", f"--accent: {ACCENT};")
+_CSS = _CSS.replace("--accent-dark: #0A6E71;", f"--accent-dark: {ACCENT_DARK};")
+_CSS = _CSS.replace("--accent-soft: #D7F4F4;", f"--accent-soft: {ACCENT_SOFT};")
+
 
 
 def _e(value: Any) -> str:
@@ -1182,7 +1188,7 @@ def write_source_page(
     contact_link = ""
     if contact_name and (source_dir / contact_name).is_file():
         contact_link = (
-            f'<a class="btn" style="border-color:#0f766e;color:#0f766e" '
+            f'<a class="btn" style="border-color:var(--accent);color:var(--accent)" '
             f'href="{_href(contact_name)}" target="_blank">Контактный лист</a>'
         )
     src_href = _rel_link(source_abs, source_dir)
@@ -1195,10 +1201,10 @@ def write_source_page(
     folder_abs = str(folder_path)
     folder_uri = folder_path.as_uri().rstrip("/") + "/"
     folder_actions = (
-        f'<a id="slots-link" class="btn" style="border-color:#0f766e;color:#0f766e" '
+        f'<a id="slots-link" class="btn" style="border-color:var(--accent);color:var(--accent)" '
         f'href="{_e(slots_page_path().resolve().as_uri())}" target="_blank" '
         f'rel="noopener">Слоты слайсеров</a>'
-        f'<a class="btn" style="border-color:#0f766e;color:#0f766e" '
+        f'<a class="btn" style="border-color:var(--accent);color:var(--accent)" '
         f'href="{_e(folder_uri)}" target="_blank" rel="noopener">Открыть папку</a>'
         + _copy_button("Копировать папку", folder_abs)
     )

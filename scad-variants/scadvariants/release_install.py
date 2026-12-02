@@ -88,6 +88,12 @@ Get-CimInstance Win32_Process -Filter "Name = 'SCADRenderer.exe'" -ErrorAction S
 Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" -ErrorAction SilentlyContinue |
   Where-Object {{ $_.CommandLine -match 'tray-host\\.ps1|scad-tray\\.ps1' -and $_.CommandLine -match [regex]::Escape($target) -and $_.ProcessId -ne $PID }} |
   ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}
+Get-CimInstance Win32_Process -Filter "Name = 'ScadTray.exe'" -ErrorAction SilentlyContinue |
+  Where-Object {{ $_.ExecutablePath -match [regex]::Escape($target) -and $_.ProcessId -ne $PID }} |
+  ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}
+Get-CimInstance Win32_Process -Filter "Name = 'ScadRecent.exe'" -ErrorAction SilentlyContinue |
+  Where-Object {{ $_.ExecutablePath -match [regex]::Escape($target) -and $_.ProcessId -ne $PID }} |
+  ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}
 """
     try:
         _run_ps(script)
@@ -174,7 +180,7 @@ def _register_startup(target: Path) -> None:
     script = f"""
 $target = {_ps_quote(str(target))}
 $tray = {_ps_quote(str(tray))}
-$action = New-ScheduledTaskAction -Execute "$env:SystemRoot\\System32\\wscript.exe" -Argument ('"' + (Join-Path $tray 'tray-launch.vbs') + '"') -WorkingDirectory $tray
+$action = New-ScheduledTaskAction -Execute (Join-Path $tray 'ScadTray.exe') -WorkingDirectory $tray
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\\$env:USERNAME"
 $trigger.Delay = 'PT15S'
 $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\\$env:USERNAME" -LogonType Interactive -RunLevel Limited

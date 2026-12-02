@@ -249,6 +249,17 @@ def scan(root: Path) -> dict[str, Any]:
         "scad": scad,
         "stl": stl,
     }
+    try:
+        previous = json.loads(INDEX_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        previous = {}
+    if (
+        previous.get("root") == data["root"]
+        and previous.get("scad") == data["scad"]
+        and previous.get("stl") == data["stl"]
+    ):
+        data["updated"] = previous.get("updated", data["updated"])
+        return data
     _atomic_json(INDEX_PATH, data)
     return data
 

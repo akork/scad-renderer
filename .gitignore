@@ -45,3 +45,7 @@ tools/
 # C# helper build output
 scad-drop/ScadRecent/*.exe
 scad-drop/ScadRecent/*.pdb
+
+# C# tray build output
+scad-drop/ScadTray/*.exe
+scad-drop/ScadTray/*.pdb

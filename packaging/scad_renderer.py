@@ -57,6 +57,17 @@ def launch_tray() -> int:
         if getattr(sys, "frozen", False)
         else ROOT / "scad-drop"
     )
+    exe = tray_dir / "ScadTray.exe"
+    if exe.is_file():
+        subprocess.Popen(
+            [str(exe)],
+            cwd=str(tray_dir),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        return 0
     vbs = tray_dir / "tray-launch.vbs"
     if not vbs.is_file():
         return 1

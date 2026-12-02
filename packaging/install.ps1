@@ -20,6 +20,12 @@ function Stop-OldTray {
     Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" -ErrorAction SilentlyContinue |
         Where-Object { $_.CommandLine -match 'tray-host\.ps1|scad-tray\.ps1' -and $_.CommandLine -match $escapedTarget } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Get-CimInstance Win32_Process -Filter "Name = 'ScadTray.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.ExecutablePath -match $escapedTarget } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Get-CimInstance Win32_Process -Filter "Name = 'ScadRecent.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.ExecutablePath -match $escapedTarget } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     Start-Sleep -Milliseconds 500
 }
 
@@ -89,8 +95,7 @@ foreach ($protocol in $protocols) {
 
 $user = "$env:USERDOMAIN\$env:USERNAME"
 $action = New-ScheduledTaskAction `
-    -Execute "$env:SystemRoot\System32\wscript.exe" `
-    -Argument ('"' + (Join-Path $target 'tray\tray-launch.vbs') + '"') `
+    -Execute (Join-Path $target 'tray\ScadTray.exe') `
     -WorkingDirectory (Join-Path $target 'tray')
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
 $trigger.Delay = 'PT15S'
@@ -106,10 +111,10 @@ Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger `
 
 $ws = New-Object -ComObject WScript.Shell
 $shortcut = $ws.CreateShortcut($startMenu)
-$shortcut.TargetPath = "$env:SystemRoot\System32\wscript.exe"
-$shortcut.Arguments = '"' + (Join-Path $target 'tray\tray-launch.vbs') + '"'
+$shortcut.TargetPath = (Join-Path $target 'tray\ScadTray.exe')
+$shortcut.Arguments = ''
 $shortcut.WorkingDirectory = Join-Path $target 'tray'
-$shortcut.IconLocation = "$env:SystemRoot\System32\shell32.dll,3"
+$shortcut.IconLocation = (Join-Path $target 'SCADRenderer.exe') + ',0'
 $shortcut.Description = 'SCAD Render'
 $shortcut.Save()
 

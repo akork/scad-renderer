@@ -52,7 +52,6 @@ release\SCADRenderer-<VERSION>-win64\
     tray-host.ps1
     tray-launch.vbs
     start-scad-tray.vbs
-    show-toast.ps1
     vendor\marked.min.js
   install.ps1
   VERSION

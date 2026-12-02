@@ -78,6 +78,12 @@ namespace ScadRecent
         /// <summary>Выбранные файлы (галочки в поле времени).</summary>
         public readonly HashSet<string> Selected = new HashSet<string>();
 
+        /// <summary>True while a two-finger swipe owns the row state.</summary>
+        public bool SwipeActive
+        {
+            get { return swipeIndex >= 0 || Math.Abs(swipeOffset) > 0.5f || swipeMessage != null; }
+        }
+
         // --- Обработчики ---
 
         /// <summary>Наведение на строку; null — курсор ушёл со строк.</summary>
@@ -123,7 +129,7 @@ namespace ScadRecent
         const int TrashWidth = NumWidth;   // зона корзины = ширине столбца с датами
         const int OpenAllWidth = 112;      // кнопка «Открыть всё»
         const int Gap = 0;            // промежуток между колонками
-        static readonly Color Accent = Color.FromArgb(140, 40, 40);   // цвет рамки
+        static Color Accent { get { return Theme.Accent; } }   // единый акцент приложения
 
         readonly Font font = SystemFonts.MenuFont;
         readonly Font smallFont;
@@ -645,7 +651,7 @@ namespace ScadRecent
             int size = hover ? 20 : 18;
             int x = zone.Left + (zone.Width - size) / 2;
             int y = zone.Top + (zone.Height - size) / 2;
-            Color color = hover ? Accent : Color.FromArgb(190, 140, 40, 40);
+            Color color = hover ? Accent : Color.FromArgb(190, Accent.R, Accent.G, Accent.B);
 
             using (Pen pen = new Pen(color, 1.6f))
             {

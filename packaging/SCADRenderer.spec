@@ -7,10 +7,6 @@ from PyInstaller.utils.hooks import collect_submodules
 project = Path(SPECPATH).resolve().parent  # noqa: F821
 datas = [
     (str(project / "scad-variants" / "viewer"), "viewer"),
-    (
-        str(project / "scad-variants" / "scadvariants" / "show-toast.ps1"),
-        "scadvariants",
-    ),
 ]
 hiddenimports = (
     collect_submodules("scadvariants")

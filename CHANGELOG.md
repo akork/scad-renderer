@@ -6,6 +6,26 @@ Technical details, implementation attempts and architecture decisions belong in
 commit bodies, an optional `DEVLOG.md`, or ADRs — not in this file. The format
 follows Keep a Changelog and the project uses semantic versioning.
 
+## [1.6.0] - 2026-12-03
+
+### Added
+
+- A native C# tray now owns the notification icon, right-click menu, left-click
+  recent list and autostart, so the tray no longer depends on PowerShell.
+- Ten selectable Benchy/nozzle/cube tray icons with a 90–130% glyph size
+  setting; the choice is remembered.
+- Render and recent-list notifications are shown as native tray balloons,
+  including empty-selection and copy/delete feedback.
+- One sea-green accent is shared by the tray icons, list frame and highlights,
+  preview border, gallery, slots and application icon.
+
+### Fixed
+
+- STL previews now appear when hovering an STL row; the list was falling back
+  to a scan that had no STL preview paths.
+- Two-finger horizontal swipes no longer snap back while the fingers are still
+  on the touchpad.
+
 ## [1.5.0] - 2026-12-02
 
 ### Added
