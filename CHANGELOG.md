@@ -6,6 +6,21 @@ Technical details, implementation attempts and architecture decisions belong in
 commit bodies, an optional `DEVLOG.md`, or ADRs — not in this file. The format
 follows Keep a Changelog and the project uses semantic versioning.
 
+## [1.4.0] - 2026-12-02
+
+### Added
+
+- The 3D viewer remembers the camera position, zoom and pan for each model
+  and restores the same view when it is reopened.
+- The 3D viewer shows the source `.scad` file name next to the selected part
+  name, including for galleries created before this release.
+
+### Fixed
+
+- Gallery cards show the correct part name instead of the last slicer label.
+- Part names are shown directly above the preview, and the slicer selector is
+  labelled explicitly.
+
 ## [1.3.3] - 2026-12-01
 
 ### Added

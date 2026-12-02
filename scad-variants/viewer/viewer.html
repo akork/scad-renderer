@@ -14,6 +14,9 @@
     backdrop-filter: blur(6px);
   }
   header .name { font-weight: 700; font-size: 14px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  header .source-name { color: #94a3b8; font-size: 12px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  header .source-name:not(:empty)::after { content: " · "; color: #64748b; }
+  header .source-name:empty { display: none; }
   header .spacer { flex: 1; }
   button {
     border: 1px solid rgba(148, 163, 184, .45); background: rgba(15, 23, 42, .8);
@@ -76,6 +79,7 @@
 </head>
 <body>
 <header>
+  <span class="source-name" id="source-name"></span>
   <span class="name" id="model-name">STL</span>
   <div class="tabs">
     <button type="button" id="tab-3d" class="active">3D</button>
@@ -109,8 +113,27 @@
 
   const params = new URLSearchParams(window.location.search);
   const modelName = params.get("name") || "STL";
+  const sourceElement = document.getElementById("source-name");
+
+  function setSourceName(value) {
+    const sourceName = (value || "")
+      .split(/[\\/]/)
+      .filter(Boolean)
+      .pop() || "";
+    if (sourceName) {
+      sourceElement.textContent = sourceName;
+      sourceElement.title = value || sourceName;
+    } else {
+      sourceElement.textContent = "";
+      sourceElement.title = "";
+    }
+    document.title = sourceName
+      ? "3D — " + sourceName + " — " + modelName
+      : "3D — " + modelName;
+  }
+
+  setSourceName(params.get("source") || "");
   document.getElementById("model-name").textContent = modelName;
-  document.title = "3D — " + modelName;
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x0b1220);
@@ -142,6 +165,53 @@
   let mesh = null;
   let radius = 1;
 
+  const cameraStorageKey =
+    "scad-viewer-camera:" + location.pathname + ":" + modelName;
+
+  function saveCamera() {
+    try {
+      localStorage.setItem(cameraStorageKey, JSON.stringify({
+        position: camera.position.toArray(),
+        target: controls.target.toArray(),
+        fov: camera.fov
+      }));
+    } catch (e) {
+      // Private mode or a full profile must not break the viewer.
+    }
+  }
+
+  function restoreCamera() {
+    try {
+      const raw = localStorage.getItem(cameraStorageKey);
+      if (!raw) return false;
+      const state = JSON.parse(raw);
+      const valid = (v) =>
+        Array.isArray(v) && v.length === 3 && v.every(Number.isFinite);
+      if (!state || !valid(state.position) || !valid(state.target)) return false;
+      camera.position.fromArray(state.position);
+      controls.target.fromArray(state.target);
+      if (Number.isFinite(state.fov)) camera.fov = state.fov;
+      const distance = camera.position.distanceTo(controls.target);
+      camera.near = Math.max(distance / 2000, 0.001);
+      camera.far = Math.max(distance * 200, 1000);
+      camera.updateProjectionMatrix();
+      controls.update();
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  let saveTimer = null;
+  function scheduleCameraSave() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(saveCamera, 120);
+  }
+
+  controls.addEventListener("end", scheduleCameraSave);
+  window.addEventListener("pagehide", saveCamera);
+  window.addEventListener("beforeunload", saveCamera);
+
   function fitCamera() {
     if (!mesh) return;
     const fov = camera.fov * Math.PI / 180;
@@ -154,7 +224,11 @@
     controls.update();
   }
 
-  document.getElementById("reset").addEventListener("click", fitCamera);
+  document.getElementById("reset").addEventListener("click", function () {
+    try { localStorage.removeItem(cameraStorageKey); } catch (e) {}
+    fitCamera();
+    saveCamera();
+  });
   const spinButton = document.getElementById("spin");
   spinButton.addEventListener("click", function () {
     controls.autoRotate = !controls.autoRotate;
@@ -162,6 +236,7 @@
   });
 
   function requestClose() {
+    saveCamera();
     if (window.parent && window.parent !== window) {
       window.parent.postMessage({ type: "scad-viewer-close" }, "*");
       return;
@@ -182,6 +257,19 @@
   let sourceLoaded = false;
   const tokenMatch = location.pathname.match(/\/r\/([^/]+)\/viewer\.html/);
   const sourceToken = tokenMatch ? tokenMatch[1] : "";
+  if (!sourceElement.textContent && sourceToken) {
+    fetch("/source-meta?folder=" + encodeURIComponent(sourceToken))
+      .then(function (response) {
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        return response.json();
+      })
+      .then(function (data) {
+        if (data && data.source) setSourceName(data.source);
+      })
+      .catch(function () {
+        // Older galleries can still open the viewer without a file name.
+      });
+  }
 
   function setMode(mode) {
     const isCode = mode === "code";
@@ -300,7 +388,7 @@
       });
       mesh = new THREE.Mesh(geometry, material);
       scene.add(mesh);
-      fitCamera();
+      if (!restoreCamera()) fitCamera();
       loading.classList.add("hidden");
     },
     function (event) {

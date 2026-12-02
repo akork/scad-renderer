@@ -102,9 +102,18 @@ a:hover { text-decoration: underline; }
 .notice.bad { color: var(--bad); background: var(--bad-soft); border: 1px solid #fecaca; }
 .notice.warn { color: var(--warn); background: var(--warn-soft); border: 1px solid #fde68a; }
 .variant-card .body { padding-bottom: 14px; }
-.variant-card .label { font-size: 14px; font-weight: 650; margin: 0; }
+.variant-card .variant-head {
+  padding: 13px 17px 9px; border-bottom: 1px solid var(--line);
+  background: #f8fafc;
+}
+.variant-card .label { font-size: 16px; font-weight: 700; margin: 0; }
 .variant-card .stamp { color: var(--muted); font-size: 12px; margin-top: 4px; }
 .variant-card .stale { color: var(--warn); font-size: 12px; margin-top: 5px; }
+.slicer-head {
+  padding: 8px 12px 0; color: var(--muted); font-size: 11px;
+  font-weight: 700; letter-spacing: .04em; text-transform: uppercase;
+  background: #f8fafc;
+}
 .empty { color: var(--muted); background: var(--panel); border: 1px dashed var(--line); border-radius: 14px; padding: 30px; }
 .footer { color: var(--muted); font-size: 12px; margin-top: 40px; }
 #source-panel { display: none; min-height: 0; }
@@ -613,6 +622,11 @@ function embedProbe() {{
   }});
 }}
 
+function gallerySource() {{
+  const box = document.getElementById('source-panel');
+  return box ? (box.dataset.source || '') : '';
+}}
+
 function openEmbedded3D(model) {{
   const overlay = document.getElementById('viewer-overlay');
   const frame = document.getElementById('viewer-frame');
@@ -626,8 +640,11 @@ function openEmbedded3D(model) {{
   overlay.setAttribute('aria-hidden', 'false');
   document.body.classList.add('viewer-open');
   frame.removeAttribute('src');
+  const source = gallerySource();
   const url = 'http://127.0.0.1:8765/r/' + token + '/viewer.html?name=' +
-    encodeURIComponent(model || '') + '&v=' + Date.now();
+    encodeURIComponent(model || '') +
+    (source ? '&source=' + encodeURIComponent(source) : '') +
+    '&v=' + Date.now();
   const activate = () => {{ frame.src = url; }};
   embedProbe().then((ready) => {{
     if (ready) {{
@@ -663,8 +680,10 @@ function open3D(model, folder, alt, event) {{
   const overlay = document.getElementById('viewer-overlay');
   const frame = document.getElementById('viewer-frame');
   if (!overlay || !frame) return false;
+  const source = gallerySource();
   frame.src = new URL(
     'viewer.html?name=' + encodeURIComponent(model || '') +
+    (source ? '&source=' + encodeURIComponent(source) : '') +
     '&v=' + Date.now(),
     location.href
   ).href;
@@ -1018,7 +1037,7 @@ def _variant_card(
     slot_box = ""
     if stl and (source_dir / stl).is_file():
         pill_parts: list[str] = []
-        for slicer, label in SLICER_LABELS.items():
+        for slicer in SLICER_LABELS:
             for name in slots_by_slicer.get(slicer, {}):
                 active = slicer == default_slicer and name == default_slot
                 hidden = "" if slicer == default_slicer else " hidden"
@@ -1050,11 +1069,12 @@ def _variant_card(
         f'<button type="button" class="slicer-pill{" active" if slicer == default_slicer else ""}" '
         f'data-slicer="{_e(slicer)}" '
         f'onclick="setSlicer(this.closest(\'.slicer-box\'), \'{_e(slicer)}\')">'
-        f'{_e(label)}</button>'
-        for slicer, label in SLICER_LABELS.items()
+        f'{_e(slicer_label)}</button>'
+        for slicer, slicer_label in SLICER_LABELS.items()
     )
     slicer_box = (
         '<div class="slicer-box">'
+        '<div class="slicer-head">Слайсер</div>'
         f'<div class="slicer-pills">{slicer_parts}'
         f'<input type="hidden" class="slicer-value" value="{_e(default_slicer)}">'
         '</div>'
@@ -1084,13 +1104,13 @@ def _variant_card(
         )
 
     return f"""<article class="card variant-card">
+<div class="variant-head"><p class="label">{_e(label)}</p></div>
 {thumb}
 {slot_box}
 {slicer_box}
 {copy_path_button}
 {copy_stl_button}
 <div class="body">
-<p class="label">{_e(label)}</p>
 {''.join(notes)}
 </div>
 </article>"""

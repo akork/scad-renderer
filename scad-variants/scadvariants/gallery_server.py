@@ -155,7 +155,18 @@ def viewer_url(folder: Path, model: str) -> str:
     folder = folder.resolve()
     base, _ = ensure_server()
     model_name = urllib.parse.quote(Path(model).name)
-    return f"{base}/r/{encode_folder(folder)}/viewer.html?name={model_name}"
+    source_name = ""
+    try:
+        manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+        source = manifest.get("source") or {}
+        raw_source = source.get("rel") or source.get("abs") or ""
+        source_name = Path(str(raw_source)).name
+    except (OSError, ValueError, TypeError):
+        pass
+    query = f"name={model_name}"
+    if source_name:
+        query += "&source=" + urllib.parse.quote(source_name)
+    return f"{base}/r/{encode_folder(folder)}/viewer.html?{query}"
 
 
 def open_gallery_page(index_path: Path) -> bool:
@@ -215,6 +226,35 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/ping.png":
             self._send(200, "image/png", PING_PNG)
+            return
+
+        if path == "/source-meta":
+            query = urllib.parse.parse_qs(parsed.query)
+            tokens = query.get("folder") or []
+            if not tokens:
+                self._send(400, "application/json", b'{"error":"folder missing"}')
+                return
+            try:
+                folder = decode_folder(tokens[0])
+            except Exception:
+                self._send(400, "application/json", b'{"error":"bad token"}')
+                return
+            if not folder.is_dir() or not any(
+                is_under(folder, root) for root in allowed_roots()
+            ):
+                self._send(403, "application/json", b'{"error":"forbidden"}')
+                return
+            try:
+                manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+                source = manifest.get("source") or {}
+                source_name = Path(str(source.get("rel") or source.get("abs") or "")).name
+            except Exception:
+                source_name = ""
+            self._send(
+                200,
+                "application/json; charset=utf-8",
+                json.dumps({"source": source_name}).encode("utf-8"),
+            )
             return
 
         if path == "/source":
