@@ -85,9 +85,16 @@ def decode_folder(token: str) -> Path:
     return Path(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")).resolve()
 
 
+def _read_utf8(path: Path) -> str:
+    raw = path.read_bytes()
+    if raw.startswith(b"\xef\xbb\xbf"):
+        raw = raw[3:]
+    return raw.decode("utf-8")
+
+
 def read_state() -> dict:
     try:
-        data = json.loads(STATE_PATH.read_text(encoding="utf-8-sig"))
+        data = json.loads(_read_utf8(STATE_PATH))
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}

@@ -13,6 +13,7 @@ using System.Threading;
 using System.Web.Script.Serialization;
 using System.Management;
 using System.Windows.Forms;
+using ScadRecent;
 
 namespace ScadTray
 {
@@ -52,6 +53,54 @@ namespace ScadTray
         public static extern bool DestroyIcon(IntPtr handle);
     }
 
+    /// <summary>Stops every child process owned by this installation.</summary>
+    static class TrayProcesses
+    {
+        public static void Stop(string appRoot, string stateDir)
+        {
+            var killed = new System.Collections.Generic.List<string>();
+            string rootPrefix = Path.GetFullPath(appRoot).TrimEnd('\\') + "\\";
+            try
+            {
+                using (var searcher = new ManagementObjectSearcher(
+                    "SELECT ProcessId, Name, ExecutablePath FROM Win32_Process"))
+                {
+                    foreach (ManagementObject item in searcher.Get())
+                    {
+                        string name = Convert.ToString(item["Name"]);
+                        string path = Convert.ToString(item["ExecutablePath"]);
+                        if (string.IsNullOrEmpty(path)) continue;
+                        if (!path.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase)) continue;
+                        if (name.Equals("ScadTray.exe", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (!name.Equals("ScadRecent.exe", StringComparison.OrdinalIgnoreCase) &&
+                            !name.Equals("SCADRenderer.exe", StringComparison.OrdinalIgnoreCase)) continue;
+                        int pid = Convert.ToInt32(item["ProcessId"]);
+                        killed.Add(pid + " " + name);
+                        try
+                        {
+                            var psi = new ProcessStartInfo("taskkill.exe", "/PID " + pid + " /T /F");
+                            psi.UseShellExecute = false;
+                            psi.CreateNoWindow = true;
+                            psi.WindowStyle = ProcessWindowStyle.Hidden;
+                            using (var proc = Process.Start(psi)) proc.WaitForExit(5000);
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+            try
+            {
+                Directory.CreateDirectory(stateDir);
+                File.AppendAllText(Path.Combine(stateDir, "tray-exit.log"),
+                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " exit; killed=" +
+                    (killed.Count == 0 ? "none" : string.Join(", ", killed)) + Environment.NewLine);
+            }
+            catch { }
+            try { File.Delete(Path.Combine(stateDir, "gallery-server.json")); } catch { }
+        }
+    }
+
     sealed class TrayContext : ApplicationContext
     {
         static readonly string[] IconNames =
@@ -86,6 +135,7 @@ namespace ScadTray
         readonly string iconSettings;
         int iconIndex;
         int iconPercent = 100;
+        RecentForm recentForm;
 
         public TrayContext()
         {
@@ -111,6 +161,7 @@ namespace ScadTray
             tray.Visible = true;
             tray.MouseClick += delegate(object sender, MouseEventArgs e)
             {
+                OpenTrace("tray MouseClick " + e.Button);
                 if (e.Button == MouseButtons.Left) ShowRecent();
             };
             menu.Opening += delegate { BuildMenu(); };
@@ -120,6 +171,7 @@ namespace ScadTray
             tick.Start();
 
             StartWatcher();
+            ThreadPool.QueueUserWorkItem(delegate { try { RecentForm.WarmJit(); } catch { } });
             UpdateTooltip();
             var notifications = new System.Windows.Forms.Timer();
             notifications.Interval = 800;
@@ -131,7 +183,7 @@ namespace ScadTray
             guard.Start();
         }
 
-        static string FindAppRoot()
+        internal static string FindAppRoot()
         {
             string baseDir = Path.GetFullPath(AppDomain.CurrentDomain.BaseDirectory);
             string current = baseDir;
@@ -535,14 +587,15 @@ namespace ScadTray
             catch { }
         }
 
+        static void OpenTrace(string text)
+        {
+            try { File.AppendAllText(Path.Combine(Path.GetTempPath(), "scad-open.log"), DateTime.Now.ToString("HH:mm:ss.fff") + " tray " + text + Environment.NewLine); }
+            catch { }
+        }
+
         void ShowRecent()
         {
-            if (!File.Exists(helper))
-            {
-                MessageBox.Show("ScadRecent.exe не найден рядом с треем.", "SCAD Render",
-                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
+            OpenTrace("ShowRecent start");
             int anchorTop = 0, anchorX = 0;
             Native.RECT rect;
             if (TryTrayIconRect(out rect))
@@ -555,14 +608,30 @@ namespace ScadTray
                 anchorTop = Cursor.Position.Y - SystemInformation.SmallIconSize.Height / 2;
                 anchorX = Cursor.Position.X;
             }
-            string index = Path.Combine(stateDir, "library", "index.json");
-            var psi = new ProcessStartInfo(helper);
-            psi.Arguments = "--root \"" + root + "\" --index \"" + index + "\" --backend \"" + backend +
-                "\" --anchor-top " + anchorTop + " --anchor-x " + anchorX;
-            psi.UseShellExecute = false;
-            psi.CreateNoWindow = true;
-            psi.WindowStyle = ProcessWindowStyle.Hidden;
-            try { Process.Start(psi); } catch { }
+
+            try
+            {
+                if (recentForm != null && !recentForm.IsDisposed)
+                {
+                    recentForm.Close();
+                    recentForm = null;
+                }
+                string index = Path.Combine(stateDir, "library", "index.json");
+                OpenTrace("before RecentForm ctor");
+                recentForm = new RecentForm(root, index, backend, anchorTop, anchorX);
+                OpenTrace("after RecentForm ctor");
+                recentForm.FormClosed += delegate { recentForm = null; };
+                OpenTrace("before Show");
+                recentForm.Show();
+                OpenTrace("after Show");
+                recentForm.Activate();
+                recentForm.BringToFront();
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("Не удалось открыть список: " + ex.Message, "SCAD Render",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
         }
 
         bool TryTrayIconRect(out Native.RECT rect)
@@ -642,20 +711,27 @@ namespace ScadTray
             try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
         }
 
+        void StopAppProcesses()
+        {
+            TrayProcesses.Stop(appRoot, stateDir);
+        }
+
         void RestartTray()
         {
-            try
-            {
-                string exe = Process.GetCurrentProcess().MainModule.FileName;
-                Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true });
-            }
-            catch { }
-            ExitTray();
+            string exe = Process.GetCurrentProcess().MainModule.FileName;
+            tick.Stop();
+            StopAppProcesses();
+            tray.Visible = false;
+            tray.Dispose();
+            try { Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true }); } catch { }
+            ExitThread();
         }
 
         void ExitTray()
         {
             tick.Stop();
+            try { if (recentForm != null && !recentForm.IsDisposed) recentForm.Close(); } catch { }
+            StopAppProcesses();
             tray.Visible = false;
             tray.Dispose();
             ExitThread();
@@ -665,12 +741,18 @@ namespace ScadTray
     static class Program
     {
         [STAThread]
-        static void Main()
+        static void Main(string[] args)
         {
             try { Native.SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { }
             try { Native.SetProcessDPIAware(); } catch { }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            if (args != null && Array.IndexOf(args, "--stop-children") >= 0)
+            {
+                string root = TrayContext.FindAppRoot();
+                TrayProcesses.Stop(root, Path.Combine(root, "scad-variants", "state"));
+                return;
+            }
             bool created;
             using (var mutex = new Mutex(true, @"Local\ScadTray", out created))
             {

@@ -116,7 +116,7 @@ def render_scad(root: Path, scad: Path) -> None:
         ]
     )
     LOG.info("render %s", scad)
-    subprocess.run(
+    result = subprocess.run(
         command,
         cwd=str(root),
         stdin=subprocess.DEVNULL,
@@ -125,6 +125,8 @@ def render_scad(root: Path, scad: Path) -> None:
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         timeout=1800,
     )
+    if result.returncode != 0:
+        raise RuntimeError(f"renderer exited with code {result.returncode}")
 
 
 def _valid_png(path: Path) -> bool:
@@ -281,18 +283,42 @@ def watch(root: Path, once: bool = False) -> int:
     if lock is None:
         return 0
     LOG.info("library watcher started: %s", root)
+    failed: dict[str, tuple[tuple[int, int], int, float]] = {}
     try:
         while True:
             data = scan(root)
             for entry in data["scad"]:
-                if entry["status"] == "ready":
-                    continue
                 scad_path = Path(entry["path"])
+                if entry["status"] == "ready":
+                    failed.pop(str(scad_path), None)
+                    continue
+                try:
+                    stat = scad_path.stat()
+                except OSError:
+                    continue
+                signature = (stat.st_mtime_ns, stat.st_size)
+                previous = failed.get(str(scad_path))
+                if previous and previous[0] == signature and time.monotonic() < previous[2]:
+                    continue
+                attempts = previous[1] + 1 if previous and previous[0] == signature else 1
                 try:
                     render_scad(root, scad_path)
+                    refreshed = scan(root)
+                    current = next(
+                        (item for item in refreshed["scad"] if item["path"] == str(scad_path)),
+                        None,
+                    )
+                    if current is None or current["status"] != "ready":
+                        raise RuntimeError("render produced no contact sheet")
                 except Exception as exc:
-                    LOG.warning("render failed for %s: %s", scad_path, exc)
-                scan(root)
+                    delay = min(3600, 300 * (2 ** (attempts - 1)))
+                    failed[str(scad_path)] = (signature, attempts, time.monotonic() + delay)
+                    LOG.warning(
+                        "render failed for %s (attempt %s): %s; retry in %ss",
+                        scad_path, attempts, exc, delay,
+                    )
+                else:
+                    failed.pop(str(scad_path), None)
             if once:
                 return 0
             time.sleep(1.5)

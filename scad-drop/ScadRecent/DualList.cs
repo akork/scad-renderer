@@ -89,6 +89,10 @@ namespace ScadRecent
         /// <summary>Наведение на строку; null — курсор ушёл со строк.</summary>
         public Action<string> Hover;
 
+        /// <summary>Текст ошибки для строки; null — ошибки нет.</summary>
+        public Func<string, string> ErrorFor;
+
+
         /// <summary>Клик по файлу; второй аргумент — true для левой колонки.</summary>
         public Action<string, bool> Open;
 
@@ -146,6 +150,8 @@ namespace ScadRecent
         Timer trashHoldTimer;
         float trashProgress;
         int headerHover = -1;
+        string lastErrorPath;
+        int tracedHover = -1;
         int pressIndex = -1;
         bool pressedCheckbox;
         Point pressPoint;
@@ -579,6 +585,11 @@ namespace ScadRecent
             DrawRows(g, 0, LeftFiles, 0);
             DrawRows(g, colW + Gap, RightFiles, RowCount);
             g.Restore(state);
+            if (Trace != null && hoverIndex >= 0 && hoverIndex != tracedHover)
+            {
+                tracedHover = hoverIndex;
+                Trace("paint hover idx=" + hoverIndex);
+            }
 
             // Рамка окна по скруглённому контуру.
             g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -693,11 +704,16 @@ namespace ScadRecent
                 Rectangle r = new Rectangle(x, (int)Math.Round(headerH + i * rowH + dy), colW, rowH);
                 int idx = baseIndex + i;
                 bool hover = idx == hoverIndex;
-                if (hover) using (Brush hb = new SolidBrush(SystemColors.Highlight)) g.FillRectangle(hb, r);
-                else if (i % 2 == 1) using (Brush hb = new SolidBrush(Color.FromArgb(247, 247, 247))) g.FillRectangle(hb, r);
-
                 int fileIndex = RowCount - 1 - i;
                 string filePath = fileIndex < files.Count ? files[fileIndex] : null;
+                bool selected = filePath != null && Selected.Contains(filePath);
+
+                if (hover) using (Brush hb = new SolidBrush(Accent)) g.FillRectangle(hb, r);
+                else if (selected) using (Brush hb = new SolidBrush(Color.FromArgb(38, Accent.R, Accent.G, Accent.B))) g.FillRectangle(hb, r);
+                else if (i % 2 == 1) using (Brush hb = new SolidBrush(Color.FromArgb(247, 247, 247))) g.FillRectangle(hb, r);
+
+                Color rowText = hover ? Color.White : SystemColors.MenuText;
+                Color rowMuted = hover ? Color.White : SystemColors.GrayText;
 
                 // Сдвиг строки за пальцами; в освободившейся полосе — крупная иконка действия.
                 int cs = (idx == swipeIndex) ? (int)Math.Round(swipeOffset) : 0;
@@ -713,19 +729,19 @@ namespace ScadRecent
 
                 // Поле времени или галочка выбора.
                 Rectangle numRect = new Rectangle(x + 4 + cs, r.Top, NumWidth - 4, rowH);
-                using (Brush nb = new SolidBrush(hover ? SystemColors.Highlight : Color.FromArgb(238, 238, 238))) g.FillRectangle(nb, numRect);
+                using (Brush nb = new SolidBrush(hover ? Color.FromArgb(28, 255, 255, 255) : selected ? Color.FromArgb(42, Accent.R, Accent.G, Accent.B) : Color.FromArgb(238, 238, 238))) g.FillRectangle(nb, numRect);
 
                 if (filePath != null && Selected.Contains(filePath))
                 {
-                    TextRenderer.DrawText(g, "✓", smallFont, numRect, hover ? SystemColors.HighlightText : Accent,
+                    TextRenderer.DrawText(g, "✓", smallFont, numRect, hover ? Color.White : Accent,
                         TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
                 }
                 else if (idx == hoverCheckbox && filePath != null)
                 {
                     // Пустой квадратик выбора цвета рамки — хорошо видно, куда нажимать.
                     Rectangle box = new Rectangle(numRect.Left + (numRect.Width - 16) / 2, numRect.Top + (rowH - 16) / 2, 16, 16);
-                    using (Brush fill = new SolidBrush(Color.FromArgb(40, Accent.R, Accent.G, Accent.B)))
-                    using (Pen pb = new Pen(Accent, 2f))
+                    using (Brush fill = new SolidBrush(hover ? Color.FromArgb(70, 255, 255, 255) : Color.FromArgb(40, Accent.R, Accent.G, Accent.B)))
+                    using (Pen pb = new Pen(hover ? Color.White : Accent, 2f))
                     {
                         g.FillRectangle(fill, box);
                         g.DrawRectangle(pb, box);
@@ -734,7 +750,7 @@ namespace ScadRecent
                 else
                 {
                     string text = fileIndex < files.Count ? AgeLabel(files[fileIndex]) : "";
-                    TextRenderer.DrawText(g, text, smallFont, numRect, hover ? SystemColors.HighlightText : SystemColors.GrayText,
+                    TextRenderer.DrawText(g, text, smallFont, numRect, rowMuted,
                         TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
                 }
 
@@ -742,9 +758,21 @@ namespace ScadRecent
                 {
                     // Имя файла (сдвигается при свайпе).
                     Rectangle textRect = new Rectangle(x + NumWidth + 6 + cs, r.Top, colW - NumWidth - 10, rowH);
+                    string error = ErrorFor != null ? ErrorFor(filePath) : null;
+                    if (!string.IsNullOrEmpty(error)) textRect.Width -= 24;
                     TextRenderer.DrawText(g, Path.GetFileName(filePath), font, textRect,
-                        hover ? SystemColors.HighlightText : SystemColors.MenuText,
+                        rowText,
                         TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+
+                    if (!string.IsNullOrEmpty(error))
+                    {
+                        Rectangle badge = new Rectangle(r.Right - 22, r.Top + (rowH - 16) / 2, 16, 16);
+                        g.SmoothingMode = SmoothingMode.AntiAlias;
+                        using (Brush red = new SolidBrush(Color.FromArgb(211, 47, 47)))
+                            g.FillEllipse(red, badge);
+                        TextRenderer.DrawText(g, "!", font, badge, Color.White, Color.Transparent,
+                            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                    }
                 }
 
                 g.Restore(state);
@@ -832,6 +860,19 @@ namespace ScadRecent
             }
 
             int idx = HitTest(e.Location);
+            string errorPath = null;
+            if (idx >= 0 && ErrorFor != null)
+            {
+                string candidate = PathAt(idx);
+                int right = idx < RowCount ? colW : colW + Gap + colW;
+                if (candidate != null && e.X >= right - 28 && !string.IsNullOrEmpty(ErrorFor(candidate)))
+                    errorPath = candidate;
+            }
+            if (errorPath != null)
+                tip.Show("Ошибка рендера: " + ErrorFor(errorPath), this, e.X + 14, e.Y + 16, 10000);
+            else if (lastErrorPath != null)
+                tip.Hide(this);
+            lastErrorPath = errorPath;
             int newCheck = (idx >= 0 && InNumCell(e.Location, idx) && PathAt(idx) != null) ? idx : -1;
             if (newCheck != hoverCheckbox)
             {
@@ -842,11 +883,13 @@ namespace ScadRecent
             // Подсветка строки и превью.
             if (idx != hoverIndex)
             {
+                if (Trace != null) Trace("hover start idx=" + idx + " path=" + (PathAt(idx) == null ? "null" : Path.GetFileName(PathAt(idx))));
                 // Свайп привязан к строке: курсор ушёл на другую — сразу возвращаем.
                 CancelSwipeOnLeave();
                 hoverIndex = idx;
                 Invalidate();
                 if (Hover != null) Hover(PathAt(idx));
+                if (Trace != null) Trace("hover callback end idx=" + idx);
             }
 
             // Перетаскивание: все выбранные плюс файл, с которого начали.
@@ -898,6 +941,12 @@ namespace ScadRecent
             swipePendingPath = null;
             swipeMessage = null;
             StartSwipeReturn();
+        }
+
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            if (Trace != null) Trace("mouse enter");
+            base.OnMouseEnter(e);
         }
 
         protected override void OnMouseLeave(EventArgs e)

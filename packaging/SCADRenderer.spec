@@ -10,6 +10,7 @@ datas = [
 ]
 hiddenimports = (
     collect_submodules("scadvariants")
+    + ["encodings.utf_8_sig"]
     + ["scad_drop", "scad_variants", "open_gallery", "slicer_action"]
 )
 

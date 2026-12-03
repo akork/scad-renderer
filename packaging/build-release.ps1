@@ -76,7 +76,7 @@ $trayIcons = Join-Path $tray 'icons'
 New-Item -ItemType Directory -Force -Path $trayIcons | Out-Null
 & $python (Join-Path $project 'scad-drop\icons-tray\make_tray_icons.py')
 Copy-Item -Path (Join-Path $project 'scad-drop\icons-tray\icon-*.png') -Destination $trayIcons -Force
-& $csc /nologo /target:winexe `
+& $csc /nologo /target:winexe /main:ScadTray.Program `
     "/out:$(Join-Path $tray 'ScadTray.exe')" `
     "/win32manifest:$(Join-Path $trayDir 'ScadTray.manifest')" `
     /reference:System.Windows.Forms.dll `
@@ -84,8 +84,12 @@ Copy-Item -Path (Join-Path $project 'scad-drop\icons-tray\icon-*.png') -Destinat
     /reference:System.Core.dll `
     /reference:System.Web.Extensions.dll `
     /reference:System.Management.dll `
+    /reference:Microsoft.VisualBasic.dll `
     (Join-Path $project 'scad-drop\Theme.cs') `
-    (Join-Path $trayDir 'ScadTray.cs')
+    (Join-Path $trayDir 'ScadTray.cs') `
+    (Join-Path $recentDir 'DualList.cs') `
+    (Join-Path $recentDir 'Touchpad.cs') `
+    (Join-Path $recentDir 'ScadRecent.cs')
 if ($LASTEXITCODE -ne 0) {
     throw "ScadTray build failed with exit code $LASTEXITCODE"
 }

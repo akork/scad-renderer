@@ -7,6 +7,8 @@ using System.Collections.Specialized;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -25,6 +27,7 @@ namespace ScadRecent
         public string Contact;
         public string Preview;
         public string Gallery;
+        public string Error;
     }
 
     sealed class EscapeHook : IDisposable
@@ -266,6 +269,38 @@ namespace ScadRecent
     sealed class RecentForm : Form
     {
         [DllImport("user32.dll")]
+        static extern short GetAsyncKeyState(int vKey);
+
+        static void OpenTrace(string text)
+        {
+            try { File.AppendAllText(Path.Combine(Path.GetTempPath(), "scad-open.log"), DateTime.Now.ToString("HH:mm:ss.fff") + " " + text + Environment.NewLine); }
+            catch { }
+        }
+
+        internal static void WarmJit()
+        {
+            OpenTrace("JIT warm start");
+            Type[] types = { typeof(RecentForm), typeof(DualListControl), typeof(PreviewPopup), typeof(TouchpadRaw), typeof(EscapeHook) };
+            foreach (Type type in types)
+            {
+                try
+                {
+                    foreach (ConstructorInfo ctor in type.GetConstructors(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+                    {
+                        try { RuntimeHelpers.PrepareMethod(ctor.MethodHandle); } catch { }
+                    }
+                    foreach (MethodInfo method in type.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+                    {
+                        if (method.IsAbstract || method.ContainsGenericParameters) continue;
+                        try { RuntimeHelpers.PrepareMethod(method.MethodHandle); } catch { }
+                    }
+                }
+                catch { }
+            }
+            OpenTrace("JIT warm end");
+        }
+
+        [DllImport("user32.dll")]
         static extern bool SetForegroundWindow(IntPtr hWnd);
 
         readonly string root;
@@ -278,12 +313,19 @@ namespace ScadRecent
         readonly System.Windows.Forms.Timer refresh = new System.Windows.Forms.Timer();
         readonly System.Windows.Forms.Timer outsideWatch = new System.Windows.Forms.Timer();
         readonly Dictionary<string, string> previewPaths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string, string> renderErrors = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string, Bitmap> previewCache = new Dictionary<string, Bitmap>(StringComparer.OrdinalIgnoreCase);
+        readonly HashSet<string> previewsLoading = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        readonly object previewCacheLock = new object();
+        string hoveredPreviewPath;
         string signature = "";
         int anchorTop;
         int anchorX;
+        DateTime suppressOutsideUntil = DateTime.MinValue;
 
         public RecentForm(string root, string indexPath, string backend, int anchorTop, int anchorX)
         {
+            OpenTrace("form ctor start");
             this.root = root;
             Theme.Load(Path.GetDirectoryName(backend));
             this.indexPath = indexPath;
@@ -299,13 +341,16 @@ namespace ScadRecent
             Padding = Padding.Empty;
             KeyPreview = true;
             TopMost = true;
+            try { IntPtr previewHandle = preview.Handle; } catch { }
 
+            list.Trace = delegate(string text) { OpenTrace("list " + text); };
             list.LeftHeader = "SCAD";
             list.RightHeader = "STL";
             list.LeftFolder = root;
             list.RightFolder = root;
             list.RowCount = 10;
             list.Hover = ShowPreview;
+            list.ErrorFor = GetRenderError;
             list.Open = OpenFile;
             list.Copy = CopyFile;
             list.Reveal = Reveal;
@@ -326,9 +371,12 @@ namespace ScadRecent
             catch { }
             list.LeftHeaderClick = OpenFolder;
             list.RightHeaderClick = OpenFolder;
+            OpenTrace("before LoadData");
             Controls.Add(list);
             LoadData();
+            OpenTrace("before Measure");
             list.Measure();
+            OpenTrace("after Measure");
             ClientSize = list.Size;
             list.Dock = DockStyle.Fill;
             try
@@ -344,11 +392,12 @@ namespace ScadRecent
             // while the window is open, because SetFiles resets an active swipe.
             escapeHook = new EscapeHook(delegate { if (Visible) BeginInvoke((Action)Close); });
 
-            outsideWatch.Interval = 200;
+            outsideWatch.Interval = 100;
             outsideWatch.Tick += delegate
             {
-                if (!Visible) return;
-                if (ActiveForm != this && !preview.Visible) Close();
+                if (!Visible || DateTime.UtcNow < suppressOutsideUntil) return;
+                bool leftDown = (GetAsyncKeyState(0x01) & 0x8000) != 0;
+                if (leftDown && !Bounds.Contains(Cursor.Position)) Close();
             };
             outsideWatch.Start();
 
@@ -367,30 +416,19 @@ namespace ScadRecent
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
+            OpenTrace("OnShown");
+            suppressOutsideUntil = DateTime.UtcNow.AddMilliseconds(500);
             var screen = Screen.FromPoint(Cursor.Position).WorkingArea;
             int left = anchorX > 0 ? anchorX - Width / 2 : Cursor.Position.X - Width / 2;
             int top = anchorTop > 0 ? anchorTop - Height - 10 : Cursor.Position.Y - Height - 10;
             if (left < screen.Left) left = screen.Left;
             if (top < screen.Top) top = screen.Top;
             if (left + Width > screen.Right) left = screen.Right - Width;
-            if (top + Height > screen.Bottom)
-                top = screen.Bottom - Height;
+            if (top + Height > screen.Bottom) top = screen.Bottom - Height;
             Location = new Point(left, top);
-            StartWatcher();
-        }
-
-        void StartWatcher()
-        {
-            if (!File.Exists(backend)) return;
-            try
-            {
-                var info = new ProcessStartInfo(backend, "watch-library --root \"" + root + "\"");
-                info.CreateNoWindow = true;
-                info.WindowStyle = ProcessWindowStyle.Hidden;
-                info.UseShellExecute = false;
-                Process.Start(info);
-            }
-            catch { }
+            Activate();
+            BringToFront();
+            try { SetForegroundWindow(Handle); } catch { }
         }
 
         void OpenFolder()
@@ -414,6 +452,7 @@ namespace ScadRecent
 
         void LoadData()
         {
+            OpenTrace("LoadData start");
             var scad = new List<FileItem>();
             var stl = new List<FileItem>();
             try
@@ -430,6 +469,8 @@ namespace ScadRecent
             scad = scad.OrderByDescending(x => x.Mtime).Take(list.RowCount).ToList();
             stl = stl.OrderByDescending(x => x.Mtime).Take(list.RowCount).ToList();
             previewPaths.Clear();
+            renderErrors.Clear();
+            foreach (var item in scad) if (!string.IsNullOrEmpty(item.Error)) renderErrors[item.Path] = item.Error;
             foreach (var item in scad) if (!string.IsNullOrEmpty(item.Contact)) previewPaths[item.Path] = item.Contact;
             foreach (var item in stl) if (!string.IsNullOrEmpty(item.Preview)) previewPaths[item.Path] = item.Preview;
             var selected = new HashSet<string>(list.Selected, StringComparer.OrdinalIgnoreCase);
@@ -442,6 +483,7 @@ namespace ScadRecent
                     list.RightFiles.Contains(path, StringComparer.OrdinalIgnoreCase))
                     list.Selected.Add(path);
             list.Invalidate();
+            OpenTrace("LoadData end");
         }
 
         static List<FileItem> ReadItems(Dictionary<string, object> json, string key)
@@ -463,6 +505,7 @@ namespace ScadRecent
                     Contact = TextValue(map, "contact"),
                     Preview = TextValue(map, "preview"),
                     Gallery = TextValue(map, "gallery"),
+                    Error = TextValue(map, "error"),
                 });
             }
             return result;
@@ -497,48 +540,138 @@ namespace ScadRecent
             }
         }
 
+        string GetRenderError(string path)
+        {
+            string message;
+            return !string.IsNullOrEmpty(path) && renderErrors.TryGetValue(path, out message) ? message : null;
+        }
+
         void ShowPreview(string path)
         {
+            hoveredPreviewPath = path;
             if (string.IsNullOrEmpty(path)) { preview.HideImage(); return; }
             string imagePath;
-            bool found = previewPaths.TryGetValue(path, out imagePath);
-            if (!found || !File.Exists(imagePath))
+            if (!previewPaths.TryGetValue(path, out imagePath) || !File.Exists(imagePath))
             {
                 preview.HideImage();
                 return;
             }
-            try
+            Bitmap cached;
+            lock (previewCacheLock) previewCache.TryGetValue(imagePath, out cached);
+            if (cached != null)
             {
-                using (var stream = new FileStream(imagePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-                using (var source = Image.FromStream(stream))
+                var show = System.Diagnostics.Stopwatch.StartNew();
+                preview.ShowBitmap(cached);
+                OpenTrace("ShowBitmap cache " + show.ElapsedMilliseconds + "ms");
+                return;
+            }
+
+            // Cache miss: return immediately so the row highlight paints;
+            // the preview is decoded on the background worker.
+            OpenTrace("preview miss " + Path.GetFileName(imagePath));
+            QueuePreview(imagePath);
+        }
+
+        void WarmPreviewCache()
+        {
+            OpenTrace("WarmPreviewCache start");
+            foreach (string imagePath in previewPaths.Values)
+                QueuePreview(imagePath);
+        }
+
+        void QueuePreview(string imagePath)
+        {
+            lock (previewCacheLock)
+            {
+                if (previewCache.ContainsKey(imagePath) || !previewsLoading.Add(imagePath)) return;
+            }
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                Bitmap built = null;
+                ThreadPriority oldPriority = Thread.CurrentThread.Priority;
+                try
                 {
-                    var area = Screen.FromPoint(Cursor.Position).WorkingArea;
-                    int maxW = Math.Max(200, (int)(area.Width * 0.66));
-                    int maxH = Math.Max(150, (int)(area.Height * 0.60));
-                    double k = Math.Min((double)maxW / source.Width, (double)maxH / source.Height);
-                    int w = Math.Max(80, (int)(source.Width * k));
-                    int h = Math.Max(60, (int)(source.Height * k));
-                    int bw = Math.Max(5, w / 260);
-                    int radius = Math.Max(6, w / 120);
-                    using (var scaled = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
-                    using (var g = Graphics.FromImage(scaled))
+                    try { Thread.CurrentThread.Priority = ThreadPriority.BelowNormal; } catch { }
+                    built = BuildPreviewBitmap(imagePath);
+                }
+                catch { }
+                finally
+                {
+                    try { Thread.CurrentThread.Priority = oldPriority; } catch { }
+                }
+                try
+                {
+                    if (IsDisposed)
                     {
-                        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
-                        g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
-                        using (var round = Rounded.Rect(bw / 2f, bw / 2f, w - bw, h - bw, radius))
+                        if (built != null) built.Dispose();
+                        return;
+                    }
+                    BeginInvoke((Action)delegate
+                    {
+                        if (built == null)
                         {
-                            g.SetClip(round);
-                            g.DrawImage(source, 0, 0, w, h);
-                            g.ResetClip();
-                            using (var pen = new Pen(Color.FromArgb(255, Theme.Accent.R, Theme.Accent.G, Theme.Accent.B), bw))
-                                g.DrawPath(pen, round);
+                            lock (previewCacheLock) previewsLoading.Remove(imagePath);
+                            return;
                         }
-                        preview.ShowBitmap(scaled);
+                        lock (previewCacheLock)
+                        {
+                            previewsLoading.Remove(imagePath);
+                            Bitmap existing;
+                            if (previewCache.TryGetValue(imagePath, out existing))
+                            {
+                                built.Dispose();
+                                built = existing;
+                            }
+                            else previewCache[imagePath] = built;
+                        }
+                        if (Visible && string.Equals(HoveredImagePath(), imagePath, StringComparison.OrdinalIgnoreCase))
+                        {
+                            var show = System.Diagnostics.Stopwatch.StartNew();
+                            preview.ShowBitmap(built);
+                            OpenTrace("ShowBitmap async " + show.ElapsedMilliseconds + "ms");
+                        }
+                    });
+                }
+                catch { if (built != null) built.Dispose(); }
+            });
+        }
+
+        string HoveredImagePath()
+        {
+            string imagePath;
+            return hoveredPreviewPath != null && previewPaths.TryGetValue(hoveredPreviewPath, out imagePath) ? imagePath : null;
+        }
+
+        Bitmap BuildPreviewBitmap(string imagePath)
+        {
+            using (var stream = new FileStream(imagePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            using (var source = Image.FromStream(stream))
+            {
+                var area = Screen.PrimaryScreen.WorkingArea;
+                int maxW = Math.Max(200, (int)(area.Width * 0.66));
+                int maxH = Math.Max(150, (int)(area.Height * 0.60));
+                double k = Math.Min((double)maxW / source.Width, (double)maxH / source.Height);
+                int w = Math.Max(80, (int)(source.Width * k));
+                int h = Math.Max(60, (int)(source.Height * k));
+                int bw = Math.Max(5, w / 260);
+                int radius = Math.Max(6, w / 120);
+                var scaled = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                using (var g = Graphics.FromImage(scaled))
+                {
+                    g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                    g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+                    g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
+                    using (var round = Rounded.Rect(bw / 2f, bw / 2f, w - bw, h - bw, radius))
+                    {
+                        g.SetClip(round);
+                        g.DrawImage(source, 0, 0, w, h);
+                        g.ResetClip();
+                        using (var pen = new Pen(Color.FromArgb(255, Theme.Accent.R, Theme.Accent.G, Theme.Accent.B), bw))
+                            g.DrawPath(pen, round);
                     }
                 }
+                return scaled;
             }
-            catch { preview.HideImage(); }
         }
 
         void OpenFile(string path, bool fromLeft)
@@ -698,6 +831,11 @@ namespace ScadRecent
             if (escapeHook != null) escapeHook.Dispose();
             preview.HideImage();
             preview.Dispose();
+            lock (previewCacheLock)
+            {
+                foreach (var image in previewCache.Values) image.Dispose();
+                previewCache.Clear();
+            }
             if (touchpad != null) touchpad.Dispose();
             base.OnFormClosed(e);
         }

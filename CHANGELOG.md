@@ -6,6 +6,33 @@ Technical details, implementation attempts and architecture decisions belong in
 commit bodies, an optional `DEVLOG.md`, or ADRs — not in this file. The format
 follows Keep a Changelog and the project uses semantic versioning.
 
+## [1.6.1] - 2026-12-03
+
+### Added
+
+- Render errors are marked with a red exclamation on the file row; hovering
+  the badge shows the error text.
+- The hovered row uses the shared sea-green accent, and selected rows get
+  a matching soft tint.
+
+### Changed
+
+- The recent-files window now runs inside `ScadTray.exe` instead of launching
+  `ScadRecent.exe` on every click, so it opens without a second process start.
+- Preview images are cached and decoded asynchronously; the list highlight is
+  painted before the preview finishes loading.
+- The tray warms the recent-list code at startup, removing the first-click JIT
+  pause.
+
+### Fixed
+
+- The frozen build reads gallery server state without depending on the missing
+  `utf-8-sig` codec.
+- Tray Exit stops the watcher, gallery server, render jobs and helper children.
+- A broken SCAD file is retried with backoff instead of re-running the renderer
+  every 1.5 seconds and showing a periodic busy cursor.
+- The recent-files helper no longer starts a duplicate library watcher.
+
 ## [1.6.0] - 2026-12-03
 
 ### Added
