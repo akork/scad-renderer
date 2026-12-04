@@ -45,6 +45,14 @@ class AnalyzerTests(unittest.TestCase):
         variants = build_variants(scad.switches)
         self.assertEqual([v.variant_id for v in variants], ["mode-a", "mode-b"])
 
+    def test_string_that_looks_like_bracket_is_not_a_bracket(self):
+        path = self.write(
+            "brackets.scad",
+            'echo(str("value", ")"));\n',
+        )
+        scad = analyze_scad(path)
+        self.assertEqual(scad.switches, [])
+
     def test_options_from_comparisons(self):
         path = self.write(
             "b.scad",

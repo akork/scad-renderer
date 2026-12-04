@@ -6,6 +6,32 @@ Technical details, implementation attempts and architecture decisions belong in
 commit bodies, an optional `DEVLOG.md`, or ADRs — not in this file. The format
 follows Keep a Changelog and the project uses semantic versioning.
 
+## [1.7.0] - 2026-12-04
+
+### Added
+
+- Long-press a file to enter selection mode. Click rows to toggle them without
+  using checkboxes; the selection header has animated Delete, Open and
+  Clear-selection buttons and exits automatically when the last file is
+  deselected.
+- Physical touchpad hold enters selection mode, while tap-and-hold opens a
+  terminal in the file's folder and reuses an existing tab when possible.
+- The normal header again shows the SCAD and STL column names; the selection
+  bar slides over them with a matching fade and hides the column divider.
+
+### Fixed
+
+- Touchpad raw input reconnects after reopening the list.
+- Dragging a file outside the window no longer closes the list.
+- An outside click with any mouse button closes the list.
+- The SCAD analyzer no longer treats a string such as `")"` as a closing
+  bracket, so valid files render instead of reporting an unbalanced bracket.
+
+### Changed
+
+- Click and hover timing logs are opt-in through `%TEMP%\scad-open.enable`;
+  normal use performs no log I/O on UI input.
+
 ## [1.6.1] - 2026-12-03
 
 ### Added

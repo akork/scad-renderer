@@ -587,8 +587,11 @@ namespace ScadTray
             catch { }
         }
 
+        static readonly bool TraceEnabled = File.Exists(Path.Combine(Path.GetTempPath(), "scad-open.enable"));
+
         static void OpenTrace(string text)
         {
+            if (!TraceEnabled) return;
             try { File.AppendAllText(Path.Combine(Path.GetTempPath(), "scad-open.log"), DateTime.Now.ToString("HH:mm:ss.fff") + " tray " + text + Environment.NewLine); }
             catch { }
         }

@@ -15,6 +15,7 @@ using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using System.Windows.Automation;
 using Microsoft.VisualBasic.FileIO;
 
 namespace ScadRecent
@@ -268,11 +269,31 @@ namespace ScadRecent
     }
     sealed class RecentForm : Form
     {
+        [StructLayout(LayoutKind.Sequential)]
+        struct POINT
+        {
+            public int X, Y;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct RECT
+        {
+            public int Left, Top, Right, Bottom;
+            public bool Contains(Point p) { return p.X >= Left && p.X < Right && p.Y >= Top && p.Y < Bottom; }
+        }
+
+        [DllImport("user32.dll")]
+        static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+        [DllImport("user32.dll")]
+        static extern bool GetCursorPos(out POINT point);
         [DllImport("user32.dll")]
         static extern short GetAsyncKeyState(int vKey);
 
+        static readonly bool TraceEnabled = File.Exists(Path.Combine(Path.GetTempPath(), "scad-open.enable"));
+
         static void OpenTrace(string text)
         {
+            if (!TraceEnabled) return;
             try { File.AppendAllText(Path.Combine(Path.GetTempPath(), "scad-open.log"), DateTime.Now.ToString("HH:mm:ss.fff") + " " + text + Environment.NewLine); }
             catch { }
         }
@@ -302,6 +323,17 @@ namespace ScadRecent
 
         [DllImport("user32.dll")]
         static extern bool SetForegroundWindow(IntPtr hWnd);
+        [DllImport("user32.dll")]
+        static extern bool ShowWindow(IntPtr hWnd, int cmd);
+        [DllImport("user32.dll")]
+        static extern bool IsIconic(IntPtr hWnd);
+        [DllImport("user32.dll")]
+        static extern bool IsWindowVisible(IntPtr hWnd);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern int GetClassName(IntPtr hWnd, StringBuilder name, int count);
+        delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+        [DllImport("user32.dll")]
+        static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
 
         readonly string root;
         readonly string indexPath;
@@ -392,12 +424,17 @@ namespace ScadRecent
             // while the window is open, because SetFiles resets an active swipe.
             escapeHook = new EscapeHook(delegate { if (Visible) BeginInvoke((Action)Close); });
 
-            outsideWatch.Interval = 100;
+            outsideWatch.Interval = 50;
             outsideWatch.Tick += delegate
             {
-                if (!Visible || DateTime.UtcNow < suppressOutsideUntil) return;
-                bool leftDown = (GetAsyncKeyState(0x01) & 0x8000) != 0;
-                if (leftDown && !Bounds.Contains(Cursor.Position)) Close();
+                if (!Visible || DateTime.UtcNow < suppressOutsideUntil || list.DragActive) return;
+                bool buttonDown = false;
+                int[] buttons = { 0x01, 0x02, 0x04, 0x05, 0x06 };
+                foreach (int button in buttons)
+                    if ((GetAsyncKeyState(button) & 0x8000) != 0) { buttonDown = true; break; }
+                RECT wr;
+                POINT cursor;
+                if (buttonDown && GetWindowRect(Handle, out wr) && GetCursorPos(out cursor) && !wr.Contains(new Point(cursor.X, cursor.Y))) Close();
             };
             outsideWatch.Start();
 
@@ -693,9 +730,8 @@ namespace ScadRecent
 
         void OpenSelected()
         {
-            var files = list.Selected.Count > 0
-                ? list.Selected.ToList()
-                : list.LeftFiles.Concat(list.RightFiles).ToList();
+            if (list.Selected.Count == 0) return;
+            var files = list.Selected.ToList();
             foreach (var path in files)
             {
                 if (list.LeftFiles.Contains(path)) OpenFileNoClose(path, true);
@@ -781,10 +817,100 @@ namespace ScadRecent
 
         void TerminalReveal(string path)
         {
+            string folder = Path.GetDirectoryName(path);
             try { Clipboard.SetText(Path.GetFileName(path)); } catch { }
-            try { Process.Start("wt.exe", "-w 0 new-tab -d \"" + Path.GetDirectoryName(path) + "\""); }
-            catch { try { Process.Start("cmd.exe", "/K cd /d \"" + Path.GetDirectoryName(path) + "\""); } catch { } }
             Close();
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate { OpenTerminalAt(folder); });
+        }
+
+        static string TerminalScript()
+        {
+            return "$o = $function:prompt; " +
+                   "function global:prompt { $Host.UI.RawUI.WindowTitle = 'SCAD Render: ' + (Get-Location).Path; & $o }; " +
+                   "$Host.UI.RawUI.WindowTitle = 'SCAD Render: ' + (Get-Location).Path";
+        }
+
+        static string EncodeScript(string text)
+        {
+            return Convert.ToBase64String(Encoding.Unicode.GetBytes(text));
+        }
+
+        void OpenTerminalAt(string folder)
+        {
+            try
+            {
+                if (TryActivateTerminalTab(folder)) return;
+                bool running = Process.GetProcessesByName("WindowsTerminal").Length > 0;
+                string args = "pwsh.exe -NoExit -EncodedCommand " + EncodeScript(TerminalScript());
+                if (running) Process.Start("wt.exe", "-w 0 new-tab -d \"" + folder + "\" " + args);
+                else Process.Start("wt.exe", "new-tab -d \"" + folder + "\" " + args);
+                System.Threading.Thread.Sleep(400);
+                BringTerminalToFront();
+            }
+            catch
+            {
+                try { Process.Start("cmd.exe", "/K cd /d \"" + folder + "\""); } catch { }
+            }
+        }
+
+        void ForceForeground(IntPtr hwnd)
+        {
+            try
+            {
+                if (IsIconic(hwnd)) ShowWindow(hwnd, 9);
+                SetForegroundWindow(hwnd);
+            }
+            catch { }
+        }
+
+        void BringTerminalToFront()
+        {
+            try
+            {
+                IntPtr found = IntPtr.Zero;
+                EnumWindows(delegate(IntPtr h, IntPtr l)
+                {
+                    var name = new StringBuilder(128);
+                    GetClassName(h, name, 128);
+                    if (name.ToString() == "CASCADIA_HOSTING_WINDOW_CLASS" && IsWindowVisible(h))
+                    {
+                        found = h;
+                        return false;
+                    }
+                    return true;
+                }, IntPtr.Zero);
+                if (found != IntPtr.Zero) ForceForeground(found);
+            }
+            catch { }
+        }
+
+        bool TryActivateTerminalTab(string folder)
+        {
+            try
+            {
+                AutomationElement root = AutomationElement.RootElement;
+                var windows = root.FindAll(TreeScope.Children,
+                    new PropertyCondition(AutomationElement.ClassNameProperty, "CASCADIA_HOSTING_WINDOW_CLASS"));
+                foreach (AutomationElement window in windows)
+                {
+                    var tabs = window.FindAll(TreeScope.Descendants,
+                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem));
+                    foreach (AutomationElement tab in tabs)
+                    {
+                        string name = tab.Current.Name ?? "";
+                        if (name.IndexOf(folder, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                        object pattern;
+                        if (tab.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pattern))
+                        {
+                            ((SelectionItemPattern)pattern).Select();
+                            ForceForeground(new IntPtr(window.Current.NativeWindowHandle));
+                            return true;
+                        }
+                    }
+                }
+            }
+            catch { }
+            return false;
         }
 
         void DeleteFile(string path)

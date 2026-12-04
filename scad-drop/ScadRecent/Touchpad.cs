@@ -53,7 +53,12 @@ sealed class TouchpadRaw : IDisposable
             wc.lpfnWndProc = Marshal.GetFunctionPointerForDelegate(wndProc);
             wc.hInstance = GetModuleHandleW(null);
             wc.lpszClassName = Marshal.StringToHGlobalUni("ScadRecentTouchpad");
-            if (RegisterClassExW(ref wc) == 0) { Log("class failed " + Marshal.GetLastWin32Error()); return; }
+            ushort atom = RegisterClassExW(ref wc);
+            if (atom == 0)
+            {
+                int error = Marshal.GetLastWin32Error();
+                if (error != 1410) { Log("class failed " + error); return; }
+            }
 
             hwnd = CreateWindowExW(0, "ScadRecentTouchpad", "dsh-touchpad", WS_POPUP, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, wc.hInstance, IntPtr.Zero);
             if (hwnd == IntPtr.Zero) { Log("window failed " + Marshal.GetLastWin32Error()); return; }
@@ -193,7 +198,8 @@ sealed class TouchpadRaw : IDisposable
     public void Dispose()
     {
         if (preparsed != IntPtr.Zero) { try { HidD_FreePreparsedData(preparsed); } catch { } preparsed = IntPtr.Zero; }
-        if (hwnd != IntPtr.Zero) { try { PostMessageW(hwnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero); } catch { } hwnd = IntPtr.Zero; }
+        if (hwnd != IntPtr.Zero) { try { DestroyWindow(hwnd); } catch { } hwnd = IntPtr.Zero; }
+        try { UnregisterClassW("ScadRecentTouchpad", GetModuleHandleW(null)); } catch { }
     }
 
     // --- Win32 ---
@@ -234,6 +240,8 @@ sealed class TouchpadRaw : IDisposable
     static extern IntPtr DefWindowProcW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")]
     static extern bool DestroyWindow(IntPtr hWnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern bool UnregisterClassW(string className, IntPtr instance);
     [DllImport("user32.dll")]
     static extern bool PostMessageW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll", SetLastError = true)]

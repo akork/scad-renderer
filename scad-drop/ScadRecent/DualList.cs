@@ -79,6 +79,8 @@ namespace ScadRecent
         public readonly HashSet<string> Selected = new HashSet<string>();
 
         /// <summary>True while a two-finger swipe owns the row state.</summary>
+        public bool DragActive { get { return dragging; } }
+
         public bool SwipeActive
         {
             get { return swipeIndex >= 0 || Math.Abs(swipeOffset) > 0.5f || swipeMessage != null; }
@@ -143,6 +145,13 @@ namespace ScadRecent
         int rowH;
         int headerH;
         int colW;
+        bool selectionMode;
+        bool selectionClosing;
+        float selectionAnim;
+        int selectionHover = -1;
+        Timer selectionAnimTimer;
+        const int SelGap = 6;
+        const int SelMargin = 20;
         int hoverIndex = -1;
         int hoverCheckbox = -1;
         int headerTrashHover = -1;
@@ -159,7 +168,11 @@ namespace ScadRecent
         bool copied;
         DateTime lastTapTime = DateTime.MinValue;
         int lastTapRow = -1;
-        System.Threading.Timer holdTimer;
+        Timer pendingOpenTimer;
+        string pendingOpenPath;
+        int pendingOpenRow;
+        bool pressPhysical;
+        Timer holdTimer;
 
         // Анимация перестроения: смещение каждой строки относительно её места.
         readonly float[] offsets = new float[40];
@@ -564,6 +577,118 @@ namespace ScadRecent
             catch { return ""; }
         }
 
+        // --- Режим выделения ---
+
+        void EnsureSelectionTimer()
+        {
+            if (selectionAnimTimer != null) return;
+            selectionAnimTimer = new Timer();
+            selectionAnimTimer.Interval = 15;
+            selectionAnimTimer.Tick += SelectionAnimTick;
+        }
+
+        void StartSelectionAnimation()
+        {
+            EnsureSelectionTimer();
+            selectionAnimTimer.Start();
+            Invalidate();
+        }
+
+        void SelectionAnimTick(object sender, EventArgs e)
+        {
+            float target = selectionMode && !selectionClosing ? 1f : 0f;
+            selectionAnim += (target - selectionAnim) * 0.24f;
+            if (Math.Abs(target - selectionAnim) < 0.01f)
+            {
+                selectionAnim = target;
+                selectionAnimTimer.Stop();
+                if (target == 0f)
+                {
+                    selectionMode = false;
+                    selectionClosing = false;
+                }
+            }
+            Invalidate();
+        }
+
+        void EnterSelectionMode(string path)
+        {
+            if (Trace != null) Trace("enter selection " + (path == null ? "null" : Path.GetFileName(path)));
+            if (path == null) return;
+            selectionMode = true;
+            selectionClosing = false;
+            Selected.Add(path);
+            copied = true;
+            StopHold();
+            StartSelectionAnimation();
+        }
+
+        public void ExitSelectionMode()
+        {
+            if (!selectionMode) return;
+            Selected.Clear();
+            selectionClosing = true;
+            selectionHover = -1;
+            StartSelectionAnimation();
+        }
+
+        void ToggleSelection(string path)
+        {
+            if (path == null) return;
+            if (Selected.Contains(path)) Selected.Remove(path);
+            else Selected.Add(path);
+            if (selectionMode && Selected.Count == 0) ExitSelectionMode();
+            else Invalidate();
+        }
+
+        Rectangle SelectionButtonRect(int index)
+        {
+            int offset = (int)(-(1f - selectionAnim) * Width);
+            int width = Math.Max(80, (Width - SelMargin * 2 - SelGap * 2) / 3);
+            int x = offset + SelMargin + index * (width + SelGap);
+            int y = 6;
+            int h = Math.Max(18, headerH - 12);
+            return new Rectangle(x, y, width, h);
+        }
+
+        int SelectionButtonAt(Point pt)
+        {
+            if (!selectionMode || selectionClosing || selectionAnim < 0.75f) return -1;
+            for (int i = 0; i < 3; i++)
+                if (SelectionButtonRect(i).Contains(pt)) return i;
+            return -1;
+        }
+
+        void DrawSelectionBar(Graphics g)
+        {
+            if (selectionAnim <= 0.001f) return;
+            float alpha = Math.Max(0f, Math.Min(1f, selectionAnim));
+            int offset = (int)(-(1f - selectionAnim) * Width);
+            using (Brush bg = new SolidBrush(Color.FromArgb((int)(255 * alpha), Theme.AccentSoft.R, Theme.AccentSoft.G, Theme.AccentSoft.B)))
+                g.FillRectangle(bg, offset, 0, Width, headerH);
+            using (Pen line = new Pen(Color.FromArgb((int)(255 * alpha), Accent.R, Accent.G, Accent.B), 2))
+                g.DrawLine(line, Math.Max(0, offset), headerH - 1, Width, headerH - 1);
+
+            DrawSelectionButton(g, 0, "Удалить");
+            DrawSelectionButton(g, 1, "Открыть");
+            DrawSelectionButton(g, 2, "Снять выделение");
+        }
+
+        void DrawSelectionButton(Graphics g, int index, string text)
+        {
+            Rectangle r = SelectionButtonRect(index);
+            bool hover = selectionHover == index;
+            using (GraphicsPath path = Rounded.Rect(r.X, r.Y, r.Width, r.Height, 8))
+            using (Brush fill = new SolidBrush(hover ? Accent : Color.FromArgb(42, Accent.R, Accent.G, Accent.B)))
+            using (Pen border = new Pen(hover ? Accent : Color.FromArgb(180, Accent.R, Accent.G, Accent.B), 1.6f))
+            {
+                g.FillPath(fill, path);
+                g.DrawPath(border, path);
+            }
+            TextRenderer.DrawText(g, text, headerFont, r, hover ? Color.White : Accent,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        }
+
         // --- Отрисовка ---
 
         protected override void OnPaint(PaintEventArgs e)
@@ -571,13 +696,9 @@ namespace ScadRecent
             Graphics g = e.Graphics;
             g.Clear(SystemColors.Menu);
 
-            int leftHeaderX = TrashWidth + OpenAllWidth + 6;
-            DrawHeader(g, leftHeaderX, LeftHeader, 0, Math.Max(40, colW - leftHeaderX));
+            DrawHeader(g, 0, LeftHeader, 0, colW);
             DrawHeader(g, colW + Gap, RightHeader, 1, colW);
-
-            // Общая корзина и «Открыть всё» в заголовке.
-            DrawHeaderTrash(g);
-            DrawOpenAll(g);
+            DrawSelectionBar(g);
 
             // Строки рисуем с обрезкой по телу списка: въезжающие сверху не залезают на заголовок.
             GraphicsState state = g.Save();
@@ -599,8 +720,13 @@ namespace ScadRecent
                 g.DrawPath(border, round);
             }
 
-            // Тонкий разделитель ровно по стыку колонок.
-            using (Brush sep = new SolidBrush(Color.FromArgb(190, 190, 190))) g.FillRectangle(sep, colW, 0, 2, Height);
+            // Тонкий разделитель ровно по стыку колонок; в шапке он скрыт,
+            // пока поверх неё выехала панель выделения.
+            using (Brush sep = new SolidBrush(Color.FromArgb(190, 190, 190)))
+            {
+                if (selectionAnim <= 0.001f) g.FillRectangle(sep, colW, 0, 2, headerH);
+                g.FillRectangle(sep, colW, headerH, 2, Math.Max(0, Height - headerH));
+            }
         }
 
         /// <summary>Начало удержания корзины: 0.5 с с полосой прогресса.</summary>
@@ -824,39 +950,11 @@ namespace ScadRecent
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
-            // Общая корзина в шапке.
-            int trashState = (e.Y < headerH && e.X < TrashWidth) ? 1 : -1;
-            if (trashState != headerTrashHover)
+            int newSelection = selectionMode && !selectionClosing ? SelectionButtonAt(e.Location) : -1;
+            if (newSelection != selectionHover)
             {
-                headerTrashHover = trashState;
+                selectionHover = newSelection;
                 Invalidate();
-                if (trashState == 1) tip.Show("Держите 0.5 с — удалить выбранные файлы", this, e.X + 14, e.Y + 16, 3000);
-                if (trashState != 1) StopTrashHold();
-            }
-
-            // Заголовки: подсветка и подсказка с путём папки.
-            int newHeader = -1;
-            if (e.Y < headerH)
-            {
-                if (e.X < colW) newHeader = 0;
-                else if (e.X >= colW + Gap) newHeader = 1;
-            }
-            if (newHeader != headerHover)
-            {
-                headerHover = newHeader;
-                Invalidate();
-                if (newHeader == 0) tip.Show("Открыть папку: " + LeftFolder, this, e.X + 14, e.Y + 14, 3000);
-                else if (newHeader == 1) tip.Show("Открыть папку: " + RightFolder, this, e.X + 14, e.Y + 14, 3000);
-                else tip.Hide(this);
-            }
-
-            // Квадратик выбора на поле времени.
-            int openAllState = (e.Y < headerH && e.X >= TrashWidth && e.X < TrashWidth + OpenAllWidth) ? 1 : -1;
-            if (openAllState != headerOpenAllHover)
-            {
-                headerOpenAllHover = openAllState;
-                Invalidate();
-                if (openAllState == 1) tip.Show("Открыть выбранные файлы", this, e.X + 14, e.Y + 16, 3000);
             }
 
             int idx = HitTest(e.Location);
@@ -952,6 +1050,7 @@ namespace ScadRecent
         protected override void OnMouseLeave(EventArgs e)
         {
             headerOpenAllHover = -1;
+            selectionHover = -1;
             Invalidate();
             CancelSwipeOnLeave();
             base.OnMouseLeave(e);
@@ -960,25 +1059,33 @@ namespace ScadRecent
         {
             if (e.Button == MouseButtons.Left)
             {
-                // Заголовок: корзина удаляет выбранные, остальное открывает папку.
                 if (e.Y < headerH)
                 {
-                    if (headerTrashHover == 1) { StartTrashHold(); return; }
-                    if (e.X >= TrashWidth && e.X < TrashWidth + OpenAllWidth) { if (OpenSelected != null) OpenSelected(); return; }
-                    if (e.X < colW) { if (LeftHeaderClick != null) LeftHeaderClick(); }
-                    else if (e.X >= colW + Gap) { if (RightHeaderClick != null) RightHeaderClick(); }
+                    if (selectionMode && !selectionClosing)
+                    {
+                        int button = SelectionButtonAt(e.Location);
+                        if (button == 0) { if (DeleteSelected != null) DeleteSelected(); ExitSelectionMode(); }
+                        else if (button == 1) { if (OpenSelected != null) OpenSelected(); }
+                        else if (button == 2) ExitSelectionMode();
+                    }
                     return;
                 }
 
                 int idx = HitTest(e.Location);
+                // В режиме выделения клик по строке переключает выбор.
+                if (selectionMode && !selectionClosing && idx >= 0 && PathAt(idx) != null)
+                {
+                    ToggleSelection(PathAt(idx));
+                    copied = true;
+                    base.OnMouseDown(e);
+                    return;
+                }
                 if (Trace != null) Trace("down idx=" + idx + " hover=" + hoverIndex + " tapRow=" + lastTapRow + " dt=" + (DateTime.Now - lastTapTime).TotalMilliseconds.ToString("0"));
 
                 // Поле времени: переключить галочку выбора.
                 if (idx >= 0 && InNumCell(e.Location, idx) && PathAt(idx) != null)
                 {
-                    string pth = PathAt(idx);
-                    if (Selected.Contains(pth)) Selected.Remove(pth);
-                    else Selected.Add(pth);
+                    ToggleSelection(PathAt(idx));
                     pressedCheckbox = true;
                     Invalidate();
                     return;
@@ -994,25 +1101,28 @@ namespace ScadRecent
                 string path = PathAt(pressIndex);
                 if (path != null)
                 {
+                    pressPhysical = PadButtonDown == null || PadButtonDown();
                     // Было ли перед этим нажатием короткое нажатие по той же строке.
                     bool chained = lastTapRow == pressIndex &&
                                    (DateTime.Now - lastTapTime).TotalMilliseconds < 400;
+                    if (chained) CancelPendingOpen();
                     lastTapRow = -1;
 
-                    holdTimer = new System.Threading.Timer(delegate
+                    holdTimer = new Timer();
+                    holdTimer.Interval = 600;
+                    holdTimer.Tick += delegate
                     {
+                        StopHold();
                         if (dragging) return;
                         copied = true;
                         bool physical = PadButtonDown == null || PadButtonDown();
-                        if (Trace != null) Trace("hold idx=" + pressIndex + " chained=" + chained + " physical=" + physical + " path=" + Path.GetFileName(path));
-
-                        // tap-and-drag (палец без кнопки) — терминал; нажатая кнопка — Проводник.
                         if (chained || !physical)
                         {
                             if (TerminalReveal != null) TerminalReveal(path);
                         }
-                        else if (Reveal != null) Reveal(path);
-                    }, null, 600, System.Threading.Timeout.Infinite);
+                        else EnterSelectionMode(path);
+                    };
+                    holdTimer.Start();
                 }
             }
             base.OnMouseDown(e);
@@ -1024,6 +1134,12 @@ namespace ScadRecent
             StopTrashHold();
             StopHold();
             if (Trace != null) Trace("up btn=" + e.Button + " hover=" + hoverIndex + " press=" + pressIndex + " copied=" + copied + " drag=" + dragging);
+            if (selectionMode)
+            {
+                pressIndex = -1;
+                base.OnMouseUp(e);
+                return;
+            }
 
             // Правый клик (два пальца на точпаде) — терминал в папке файла и имя в буфер.
             if (e.Button == MouseButtons.Right && hoverIndex >= 0)
@@ -1055,12 +1171,45 @@ namespace ScadRecent
                 if (!dragging && !copied && hoverIndex >= 0)
                 {
                     string path = PathAt(hoverIndex);
-                    if (path != null && Open != null) Open(path, hoverIndex < RowCount);
+                    if (path != null)
+                    {
+                        if (pressPhysical) { if (Open != null) Open(path, hoverIndex < RowCount); }
+                        else ScheduleOpen(path, hoverIndex);
+                    }
                 }
             }
             pressIndex = -1;
             dragging = false;
             base.OnMouseUp(e);
+        }
+
+        void CancelPendingOpen()
+        {
+            if (pendingOpenTimer != null)
+            {
+                pendingOpenTimer.Stop();
+                pendingOpenTimer.Dispose();
+                pendingOpenTimer = null;
+            }
+            pendingOpenPath = null;
+            pendingOpenRow = -1;
+        }
+
+        void ScheduleOpen(string path, int row)
+        {
+            CancelPendingOpen();
+            pendingOpenPath = path;
+            pendingOpenRow = row;
+            pendingOpenTimer = new Timer();
+            pendingOpenTimer.Interval = 450;
+            pendingOpenTimer.Tick += delegate
+            {
+                string target = pendingOpenPath;
+                int targetRow = pendingOpenRow;
+                CancelPendingOpen();
+                if (target != null && Open != null) Open(target, targetRow < RowCount);
+            };
+            pendingOpenTimer.Start();
         }
 
         void StopHold()
@@ -1077,6 +1226,7 @@ namespace ScadRecent
             if (disposing)
             {
                 StopHold();
+                CancelPendingOpen();
                 if (animTimer != null) { animTimer.Stop(); animTimer.Dispose(); }
                 if (swipeIdle != null) { swipeIdle.Stop(); swipeIdle.Dispose(); }
                 if (swipeInertia != null) { swipeInertia.Stop(); swipeInertia.Dispose(); }

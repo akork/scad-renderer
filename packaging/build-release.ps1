@@ -54,6 +54,7 @@ if (-not (Test-Path -LiteralPath $csc)) {
     throw 'C# compiler not found'
 }
 $recentDir = Join-Path $project 'scad-drop\ScadRecent'
+$uiaDir = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF'
 & $csc /nologo /target:winexe `
     "/out:$(Join-Path $tray 'ScadRecent.exe')" `
     "/win32manifest:$(Join-Path $recentDir 'ScadRecent.manifest')" `
@@ -62,6 +63,8 @@ $recentDir = Join-Path $project 'scad-drop\ScadRecent'
     /reference:System.Core.dll `
     /reference:System.Web.Extensions.dll `
     /reference:Microsoft.VisualBasic.dll `
+    "/reference:$(Join-Path $uiaDir 'UIAutomationClient.dll')" `
+    "/reference:$(Join-Path $uiaDir 'UIAutomationTypes.dll')" `
     (Join-Path $project 'scad-drop\Theme.cs') `
     (Join-Path $recentDir 'DualList.cs') `
     (Join-Path $recentDir 'Touchpad.cs') `
@@ -85,6 +88,8 @@ Copy-Item -Path (Join-Path $project 'scad-drop\icons-tray\icon-*.png') -Destinat
     /reference:System.Web.Extensions.dll `
     /reference:System.Management.dll `
     /reference:Microsoft.VisualBasic.dll `
+    "/reference:$(Join-Path $uiaDir 'UIAutomationClient.dll')" `
+    "/reference:$(Join-Path $uiaDir 'UIAutomationTypes.dll')" `
     (Join-Path $project 'scad-drop\Theme.cs') `
     (Join-Path $trayDir 'ScadTray.cs') `
     (Join-Path $recentDir 'DualList.cs') `

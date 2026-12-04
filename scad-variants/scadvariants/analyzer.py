@@ -159,6 +159,8 @@ def bracket_matches(tokens: Sequence[Token]) -> dict[int, int]:
     stack: list[tuple[str, int]] = []
     matches: dict[int, int] = {}
     for idx, tok in enumerate(tokens):
+        if tok.kind != "op":
+            continue
         v = tok.value
         if v in opening:
             stack.append((v, idx))
