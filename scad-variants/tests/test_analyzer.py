@@ -53,6 +53,14 @@ class AnalyzerTests(unittest.TestCase):
         scad = analyze_scad(path)
         self.assertEqual(scad.switches, [])
 
+    def test_customizer_value_labels_are_stripped(self):
+        path = self.write(
+            "labels.scad",
+            'part = "el"; // [all:все, el:слон, dv:перегородки]\n',
+        )
+        scad = analyze_scad(path)
+        self.assertEqual(scad.switches[0].options, ["el", "all", "dv"])
+
     def test_options_from_comparisons(self):
         path = self.write(
             "b.scad",

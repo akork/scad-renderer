@@ -75,6 +75,48 @@
     border-radius: 12px; padding: 16px 18px; color: #fecaca; display: none;
     white-space: pre-wrap; font-size: 13px;
   }
+
+  /* Слоты и слайсеры в 3D-просмотрщике */
+  #slot-panel {
+    position: fixed; z-index: 12; left: 16px; top: 72px; width: 218px;
+    padding: 14px; border: 1px solid rgba(148,163,184,.22); border-radius: 18px;
+    color: #e2e8f0; background: linear-gradient(160deg,rgba(15,23,42,.94),rgba(11,18,32,.88));
+    box-shadow: 0 18px 48px rgba(2,6,23,.48); backdrop-filter: blur(18px);
+  }
+  body.code-mode #slot-panel { display: none; }
+  .panel-kicker { display:flex; align-items:center; gap:7px; margin:0 2px 14px; color:#94a3b8; font-size:11px; font-weight:700; letter-spacing:.11em; text-transform:uppercase; }
+  .panel-kicker::before { content:""; width:7px; height:7px; border-radius:50%; background:#2dd4bf; box-shadow:0 0 12px rgba(45,212,191,.8); }
+  .side-section { margin-top:13px; }
+  .side-label { margin:0 2px 7px; color:#94a3b8; font-size:11px; font-weight:600; letter-spacing:.08em; text-transform:uppercase; }
+  .pill-list { display:flex; flex-direction:column; gap:5px; }
+  .pill-list.slicers { display:grid; grid-template-columns:1fr 1fr; }
+  .slot-pill, .slicer-pill { width:100%; min-width:0; display:flex; align-items:center; gap:7px; padding:8px 10px; border:1px solid rgba(148,163,184,.22); border-radius:10px; background:rgba(30,41,59,.42); color:#cbd5e1; font:inherit; font-size:12.5px; text-align:left; cursor:pointer; transition:background .16s,border-color .16s,color .16s; }
+  .slot-pill::before { content:""; flex:0 0 auto; width:6px; height:6px; border-radius:50%; background:#64748b; }
+  .slot-pill:hover, .slicer-pill:hover { border-color:rgba(148,163,184,.5); background:rgba(30,41,59,.8); }
+  .slot-pill.active, .slicer-pill.active { border-color:#2dd4bf; color:#ccfbf1; background:linear-gradient(135deg,rgba(15,118,110,.82),rgba(13,148,136,.48)); }
+  .slot-pill.active::before { background:#ccfbf1; box-shadow:0 0 8px rgba(204,251,241,.7); }
+  .slot-pill span, .slicer-pill span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .slot-empty { padding:7px 10px; border:1px dashed rgba(148,163,184,.22); border-radius:10px; color:#64748b; font-size:12px; }
+  .slot-tools { display:flex; gap:5px; margin-top:6px; }
+  .mini-button { flex:1; padding:7px 9px; border:1px solid rgba(148,163,184,.2); border-radius:9px; background:rgba(15,23,42,.55); color:#94a3b8; font:inherit; font-size:12px; cursor:pointer; text-align:center; }
+  .mini-button:hover { border-color:rgba(45,212,191,.5); color:#ccfbf1; }
+  .new-slot-row { display:flex; gap:5px; margin-top:6px; }
+  .new-slot-row[hidden] { display:none; }
+  .new-slot-row input { flex:1; min-width:0; padding:7px 8px; border:1px solid rgba(45,212,191,.45); border-radius:8px; background:rgba(2,6,23,.8); color:#e2e8f0; font:inherit; font-size:12px; outline:none; }
+  .new-slot-row button { padding:7px 8px; border:1px solid rgba(45,212,191,.45); border-radius:8px; background:rgba(15,118,110,.65); color:#ccfbf1; font:inherit; font-size:12px; cursor:pointer; }
+  .side-button { width:100%; margin-top:8px; padding:8px 10px; border:1px solid rgba(148,163,184,.22); border-radius:9px; background:rgba(15,23,42,.6); color:#cbd5e1; font:inherit; font-size:12px; cursor:pointer; }
+  .side-button:hover { border-color:rgba(45,212,191,.55); color:#ccfbf1; }
+  .side-button.primary { margin-top:14px; border-color:rgba(45,212,191,.65); background:linear-gradient(135deg,rgba(15,118,110,.9),rgba(13,148,136,.55)); color:#f0fdfa; font-weight:600; }
+  .side-status { min-height:15px; margin:9px 2px 0; color:#64748b; font-size:11px; line-height:1.35; }
+  .side-status.warn { color:#fbbf24; }
+  #slot-dialog { width:min(390px,92vw); border:1px solid rgba(148,163,184,.28); border-radius:16px; padding:16px; color:#e2e8f0; background:#0f172a; box-shadow:0 24px 80px rgba(2,6,23,.65); }
+  #slot-dialog::backdrop { background:rgba(2,6,23,.62); backdrop-filter:blur(4px); }
+  #slot-dialog h3 { margin:0 0 12px; font-size:15px; }
+  #slot-dialog-list { display:flex; flex-wrap:wrap; gap:6px; max-height:260px; overflow:auto; }
+  #slot-dialog-list button { border:1px solid rgba(148,163,184,.25); border-radius:999px; background:rgba(30,41,59,.55); color:#cbd5e1; padding:6px 10px; font:inherit; font-size:12px; cursor:pointer; }
+  #slot-dialog-list button.active { border-color:#2dd4bf; background:#0f766e; color:#f0fdfa; }
+  #slot-dialog-close { margin-top:13px; border:1px solid rgba(148,163,184,.22); border-radius:8px; background:transparent; color:#94a3b8; padding:6px 10px; font:inherit; font-size:12px; cursor:pointer; }
+  @media (max-width:620px) { #slot-panel { width:190px; left:10px; top:66px; padding:11px; } }
 </style>
 </head>
 <body>
@@ -97,6 +139,35 @@
   </div>
   <pre id="code-content">Загрузка…</pre>
 </section>
+
+<aside id="slot-panel" aria-label="Слоты и слайсеры">
+  <div class="panel-kicker">Слоты</div>
+  <div class="side-section">
+    <div class="side-label">Слот</div>
+    <div id="slot-list" class="pill-list"><span class="slot-empty">Слотов пока нет</span></div>
+    <div class="slot-tools">
+      <button type="button" id="new-slot" class="mini-button">+ Новый слот</button>
+      <button type="button" id="more-slots" class="mini-button" title="Все слоты">⋯</button>
+    </div>
+    <div id="new-slot-row" class="new-slot-row" hidden>
+      <input id="new-slot-name" maxlength="40" placeholder="Имя слота" autocomplete="off">
+      <button type="button" id="new-slot-ok">OK</button>
+      <button type="button" id="new-slot-cancel">×</button>
+    </div>
+  </div>
+  <div class="side-section">
+    <div class="side-label">Слайсер</div>
+    <div id="slicer-list" class="pill-list slicers"></div>
+    <button type="button" id="open-slicer" class="side-button">Открыть слайсер</button>
+  </div>
+  <button type="button" id="assign-slot" class="side-button primary">Отправить в слот</button>
+  <div id="panel-status" class="side-status"></div>
+</aside>
+<dialog id="slot-dialog">
+  <h3>Выбрать слот</h3>
+  <div id="slot-dialog-list"></div>
+  <button type="button" id="slot-dialog-close">Отмена</button>
+</dialog>
 <div id="loading">
   <div class="spinner"></div>
   <div id="progress">Загрузка STL…</div>
@@ -358,6 +429,168 @@
   window.addEventListener("pointercancel", function () {
     tapStart = null;
   });
+
+
+  // Слоты и слайсеры в 3D-просмотрщике: данные с того же loopback-сервера.
+  const panelStatus = document.getElementById("panel-status");
+  const slotList = document.getElementById("slot-list");
+  const slicerList = document.getElementById("slicer-list");
+  const newSlotRow = document.getElementById("new-slot-row");
+  const newSlotName = document.getElementById("new-slot-name");
+  const slotDialog = document.getElementById("slot-dialog");
+  const slotDialogList = document.getElementById("slot-dialog-list");
+  let viewerData = { slots: {}, labels: { orca: "OrcaSlicer", bambu: "Bambu Studio" }, default_slicer: "orca", default_slot: "", stl: "" };
+  let panelSlicer = "orca";
+  let panelSlot = "";
+
+  function setPanelStatus(text, kind) {
+    panelStatus.textContent = text || "";
+    panelStatus.className = "side-status" + (kind ? " " + kind : "");
+  }
+
+  function panelSlots() {
+    return (viewerData.slots && viewerData.slots[panelSlicer]) || [];
+  }
+
+  function makePill(label, active, onClick, cls) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = (cls || "slot-pill") + (active ? " active" : "");
+    button.title = label;
+    const span = document.createElement("span");
+    span.textContent = label;
+    button.appendChild(span);
+    button.addEventListener("click", onClick);
+    return button;
+  }
+
+  function renderPanel() {
+    const names = panelSlots();
+    slotList.innerHTML = "";
+    if (!names.length) {
+      const empty = document.createElement("span");
+      empty.className = "slot-empty";
+      empty.textContent = "Слотов пока нет";
+      slotList.appendChild(empty);
+    } else {
+      names.slice(0, 3).forEach(function (name) {
+        slotList.appendChild(makePill(name, name === panelSlot, function () {
+          panelSlot = name;
+          renderPanel();
+          setPanelStatus("Слот: " + name);
+        }));
+      });
+      if (panelSlot && names.indexOf(panelSlot) < 0) {
+        slotList.appendChild(makePill(panelSlot, true, function () {}, "slot-pill"));
+      }
+    }
+    const more = document.getElementById("more-slots");
+    more.disabled = !names.length;
+    more.style.opacity = names.length ? "1" : ".4";
+
+    slicerList.innerHTML = "";
+    Object.keys(viewerData.labels || { orca: "OrcaSlicer", bambu: "Bambu Studio" }).forEach(function (key) {
+      slicerList.appendChild(makePill(viewerData.labels[key] || key, key === panelSlicer, function () {
+        panelSlicer = key;
+        const list = panelSlots();
+        panelSlot = list.length ? list[0] : "";
+        renderPanel();
+        setPanelStatus(list.length ? "" : "Для этого слайсера слотов нет");
+      }, "slicer-pill"));
+    });
+  }
+
+  function refreshViewerData() {
+    if (!sourceToken) return;
+    fetch("/viewer-data?folder=" + encodeURIComponent(sourceToken), { cache: "no-store" })
+      .then(function (response) {
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        return response.json();
+      })
+      .then(function (data) {
+        viewerData = Object.assign({ slots: {}, labels: {}, default_slicer: "orca", default_slot: "", stl: "" }, data || {});
+        panelSlicer = viewerData.default_slicer || "orca";
+        const list = panelSlots();
+        panelSlot = viewerData.default_slot || (list.length ? list[0] : "");
+        renderPanel();
+        setPanelStatus(viewerData.stl ? "" : "Нет STL для отправки", viewerData.stl ? "" : "warn");
+      })
+      .catch(function (error) {
+        setPanelStatus("Слоты недоступны: " + error.message, "warn");
+      });
+  }
+
+  function assignCurrentSlot() {
+    if (!viewerData.stl) { setPanelStatus("Нет STL для отправки", "warn"); return; }
+    if (!panelSlot) {
+      newSlotRow.hidden = false;
+      newSlotName.focus();
+      setPanelStatus("Сначала выбери или создай слот", "warn");
+      return;
+    }
+    setPanelStatus("Отправка в слот…");
+    window.location.href = "scad-slot://assign?slot=" + encodeURIComponent(panelSlot) +
+      "&stl=" + encodeURIComponent(viewerData.stl) +
+      "&slicer=" + encodeURIComponent(panelSlicer);
+    setTimeout(refreshViewerData, 700);
+  }
+
+  document.getElementById("new-slot").addEventListener("click", function () {
+    newSlotRow.hidden = false;
+    newSlotName.value = "";
+    newSlotName.focus();
+  });
+  document.getElementById("new-slot-cancel").addEventListener("click", function () {
+    newSlotRow.hidden = true;
+  });
+  function acceptNewSlot() {
+    const name = newSlotName.value.trim();
+    if (!name) return;
+    panelSlot = name;
+    newSlotRow.hidden = true;
+    renderPanel();
+    setPanelStatus("Новый слот: " + name);
+  }
+  document.getElementById("new-slot-ok").addEventListener("click", acceptNewSlot);
+  newSlotName.addEventListener("keydown", function (event) {
+    if (event.key === "Enter") { event.preventDefault(); acceptNewSlot(); }
+    if (event.key === "Escape") newSlotRow.hidden = true;
+  });
+  document.getElementById("assign-slot").addEventListener("click", assignCurrentSlot);
+  document.getElementById("open-slicer").addEventListener("click", function () {
+    window.location.href = "scad-slicer://open?name=" + encodeURIComponent(panelSlicer);
+  });
+
+  document.getElementById("more-slots").addEventListener("click", function () {
+    slotDialogList.innerHTML = "";
+    const names = panelSlots();
+    if (!names.length) {
+      const empty = document.createElement("span");
+      empty.className = "slot-empty";
+      empty.textContent = "Слотов пока нет";
+      slotDialogList.appendChild(empty);
+    } else {
+      names.forEach(function (name) {
+        const item = document.createElement("button");
+        item.type = "button";
+        item.textContent = name;
+        if (name === panelSlot) item.classList.add("active");
+        item.addEventListener("click", function () {
+          panelSlot = name;
+          slotDialog.close();
+          renderPanel();
+          setPanelStatus("Слот: " + name);
+        });
+        slotDialogList.appendChild(item);
+      });
+    }
+    if (slotDialog.showModal) slotDialog.showModal();
+  });
+  document.getElementById("slot-dialog-close").addEventListener("click", function () { slotDialog.close(); });
+  slotDialog.addEventListener("click", function (event) {
+    if (event.target === slotDialog) slotDialog.close();
+  });
+  refreshViewerData();
 
   const loading = document.getElementById("loading");
   const progress = document.getElementById("progress");

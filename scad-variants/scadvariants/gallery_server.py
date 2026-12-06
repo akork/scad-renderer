@@ -29,13 +29,15 @@ from pathlib import Path
 
 from .browser import open_in_isolated
 from .paths import app_root, resource_root
-from .slots import slots_page_path
+from .slots import SLICER_LABELS, allowed_path, load_all_slots, slots_page_path
 
 PROJECT_DIR = app_root() / "scad-variants"
 STATE_DIR = PROJECT_DIR / "state"
 STATE_PATH = STATE_DIR / "gallery-server.json"
 LOG_PATH = STATE_DIR / "gallery-server.log"
 VIEWER_DIR = resource_root() / "viewer"
+if not VIEWER_DIR.is_dir():
+    VIEWER_DIR = PROJECT_DIR / "viewer"
 VIEWER_HTML = VIEWER_DIR / "viewer.html"
 VENDOR_DIR = VIEWER_DIR / "vendor"
 IDLE_SECONDS = 2 * 60 * 60
@@ -233,6 +235,63 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/ping.png":
             self._send(200, "image/png", PING_PNG)
+            return
+
+        if path == "/viewer-data":
+            query = urllib.parse.parse_qs(parsed.query)
+            tokens = query.get("folder") or []
+            if not tokens:
+                self._send(400, "application/json", b'{"error":"folder missing"}')
+                return
+            try:
+                folder = decode_folder(tokens[0])
+            except Exception:
+                self._send(400, "application/json", b'{"error":"bad token"}')
+                return
+            if not folder.is_dir() or not any(is_under(folder, root) for root in allowed_roots()):
+                self._send(403, "application/json", b'{"error":"forbidden"}')
+                return
+            source_path = None
+            source_name = ""
+            try:
+                manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+                source = manifest.get("source") or {}
+                source_name = Path(str(source.get("rel") or source.get("abs") or "")).name
+                raw = str(source.get("abs") or "")
+                if raw:
+                    candidate = Path(raw).resolve()
+                    if candidate.suffix.lower() == ".stl" and candidate.is_file() and allowed_path(candidate):
+                        source_path = candidate
+            except Exception:
+                pass
+            if source_path is None:
+                candidate = (folder / "model.stl").resolve()
+                if candidate.is_file():
+                    source_path = candidate
+            data = load_all_slots()
+            slots_by_slicer = {
+                slicer: sorted(bucket.keys(), key=str.casefold)
+                for slicer, bucket in data.items()
+                if bucket
+            }
+            default_slicer = next(
+                (slicer for slicer in SLICER_LABELS if slots_by_slicer.get(slicer)),
+                next(iter(slots_by_slicer), "orca"),
+            )
+            default_slot = (slots_by_slicer.get(default_slicer) or [""])[0]
+            payload = {
+                "stl": str(source_path) if source_path is not None else "",
+                "source": source_name,
+                "slots": slots_by_slicer,
+                "labels": SLICER_LABELS,
+                "default_slicer": default_slicer,
+                "default_slot": default_slot,
+            }
+            self._send(
+                200,
+                "application/json; charset=utf-8",
+                json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            )
             return
 
         if path == "/source-meta":

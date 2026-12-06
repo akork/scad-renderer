@@ -49,3 +49,5 @@ scad-drop/ScadRecent/*.pdb
 # C# tray build output
 scad-drop/ScadTray/*.exe
 scad-drop/ScadTray/*.pdb
+scad-drop/tests/inline-out/
+scad-drop/tests/InlineEditorHarness.exe

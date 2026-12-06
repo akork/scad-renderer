@@ -29,11 +29,16 @@ sealed class TouchpadRaw : IDisposable
     /// <summary>Физическая кнопка точпада нажата (для tap-and-drag она НЕ нажата).</summary>
     public bool ButtonDown { get { return lastButton; } }
 
+    /// <summary>Current number of touch contacts reported by the touchpad.</summary>
+    public int ContactCount { get { return lastCount; } }
+
     readonly string logPath;
     int lastCount = -1;
     bool lastButton;
     IntPtr hwnd;
     IntPtr preparsed;
+    IntPtr deviceHandle;
+    int inputReportLength;
     long lastX = -1;
     bool logged;
     readonly WndProc wndProc;
@@ -181,13 +186,35 @@ sealed class TouchpadRaw : IDisposable
         }
         finally { Marshal.FreeHGlobal(nameBuffer); }
 
-        IntPtr handle = CreateFileW(name, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+        // Read access gives us HidD_GetInputReport; raw input itself does not
+        // need it, so fall back to the old zero-access handle.
+        IntPtr handle = CreateFileW(name, 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+        if (handle == new IntPtr(-1)) handle = CreateFileW(name, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
         if (handle == new IntPtr(-1)) { if (!logged) { Log("CreateFile " + Marshal.GetLastWin32Error()); logged = true; } return; }
 
         IntPtr pp;
         if (!HidD_GetPreparsedData(handle, out pp)) { Log("preparsed " + Marshal.GetLastWin32Error()); return; }
         preparsed = pp;
-        Log("opened " + name);
+        deviceHandle = handle;
+        HIDP_CAPS caps;
+        if (HidP_GetCaps(pp, out caps) >= 0) inputReportLength = caps.InputReportByteLength;
+        Log("opened " + name + " inReport=" + inputReportLength);
+    }
+
+    /// <summary>Polls the current HID input report; -1 if unavailable.</summary>
+    public int QueryContactCount()
+    {
+        if (deviceHandle == IntPtr.Zero || preparsed == IntPtr.Zero || inputReportLength <= 0) return -1;
+        try
+        {
+            byte[] report = new byte[inputReportLength];
+            report[0] = 4;   // Windows Precision Touchpad input report ID
+            if (!HidD_GetInputReport(deviceHandle, report, report.Length)) return -1;
+            uint count;
+            if (HidP_GetUsageValue(0, 0x0D, 0, 0x54, out count, preparsed, report, (uint)report.Length) != SUCCESS) return -1;
+            return (int)count;
+        }
+        catch { return -1; }
     }
 
     void Log(string message)
@@ -198,6 +225,7 @@ sealed class TouchpadRaw : IDisposable
     public void Dispose()
     {
         if (preparsed != IntPtr.Zero) { try { HidD_FreePreparsedData(preparsed); } catch { } preparsed = IntPtr.Zero; }
+        if (deviceHandle != IntPtr.Zero) { try { CloseHandle(deviceHandle); } catch { } deviceHandle = IntPtr.Zero; }
         if (hwnd != IntPtr.Zero) { try { DestroyWindow(hwnd); } catch { } hwnd = IntPtr.Zero; }
         try { UnregisterClassW("ScadRecentTouchpad", GetModuleHandleW(null)); } catch { }
     }
@@ -254,6 +282,32 @@ sealed class TouchpadRaw : IDisposable
     static extern IntPtr GetModuleHandleW(string name);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+    [DllImport("hid.dll")]
+    static extern bool HidD_GetInputReport(IntPtr handle, byte[] report, int length);
+    [DllImport("hid.dll")]
+    static extern int HidP_GetCaps(IntPtr preparsed, out HIDP_CAPS caps);
+    [DllImport("kernel32.dll")]
+    static extern bool CloseHandle(IntPtr handle);
+    [StructLayout(LayoutKind.Sequential)]
+    struct HIDP_CAPS
+    {
+        public ushort Usage;
+        public ushort UsagePage;
+        public ushort InputReportByteLength;
+        public ushort OutputReportByteLength;
+        public ushort FeatureReportByteLength;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 17)] public ushort[] Reserved;
+        public ushort NumberLinkCollectionNodes;
+        public ushort NumberInputButtonCaps;
+        public ushort NumberInputValueCaps;
+        public ushort NumberInputDataIndices;
+        public ushort NumberOutputButtonCaps;
+        public ushort NumberOutputValueCaps;
+        public ushort NumberOutputDataIndices;
+        public ushort NumberFeatureButtonCaps;
+        public ushort NumberFeatureValueCaps;
+        public ushort NumberFeatureDataIndices;
+    }
     [DllImport("hid.dll")]
     static extern bool HidD_GetPreparsedData(IntPtr handle, out IntPtr preparsed);
     [DllImport("hid.dll")]

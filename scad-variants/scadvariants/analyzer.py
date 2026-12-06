@@ -258,6 +258,8 @@ def _parse_customizer_options(comment: str) -> list[str]:
     out: list[str] = []
     for part in parts:
         value = part.strip()
+        # OpenSCAD Customizer syntax: value:human-readable label.
+        value = value.split(":", 1)[0].strip()
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
             value = value[1:-1]
         if value and value not in out:

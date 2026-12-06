@@ -338,6 +338,9 @@ namespace ScadRecent
         readonly string root;
         readonly string indexPath;
         readonly string backend;
+        string restoreData;
+        string restoreMeta;
+        string restorePath;
         readonly DualListControl list = new DualListControl();
         readonly PreviewPopup preview = new PreviewPopup();
         readonly TouchpadRaw touchpad;
@@ -355,15 +358,19 @@ namespace ScadRecent
         int anchorX;
         DateTime suppressOutsideUntil = DateTime.MinValue;
 
-        public RecentForm(string root, string indexPath, string backend, int anchorTop, int anchorX)
+        public RecentForm(string root, string indexPath, string backend, int anchorTop, int anchorX, int renameIcon = 0)
         {
             OpenTrace("form ctor start");
             this.root = root;
             Theme.Load(Path.GetDirectoryName(backend));
             this.indexPath = indexPath;
             this.backend = backend;
+            string restoreDir = Path.Combine(Path.GetDirectoryName(backend), "scad-variants", "state", "restore-last");
+            restoreData = Path.Combine(restoreDir, "file.bin");
+            restoreMeta = Path.Combine(restoreDir, "path.txt");
             this.anchorTop = anchorTop;
             this.anchorX = anchorX;
+            list.RenameIconIndex = renameIcon;
             Text = "SCAD — последние файлы";
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
@@ -391,6 +398,8 @@ namespace ScadRecent
             list.DeleteSelected = DeleteSelected;
             list.SwipeDelete = DeleteFile;
             list.SwipeCopy = CopyFileSilent;
+            list.Rename = RenameFile;
+            list.RestoreLast = RestoreLastFile;
             list.OpenSelected = OpenSelected;
             try
             {
@@ -404,6 +413,7 @@ namespace ScadRecent
             list.LeftHeaderClick = OpenFolder;
             list.RightHeaderClick = OpenFolder;
             OpenTrace("before LoadData");
+            LoadRestoreState();
             Controls.Add(list);
             LoadData();
             OpenTrace("before Measure");
@@ -502,6 +512,9 @@ namespace ScadRecent
                 }
             }
             catch { }
+            // The library index can lag behind a deletion; hide entries whose file is gone.
+            scad = scad.Where(x => !string.IsNullOrEmpty(x.Path) && File.Exists(x.Path)).ToList();
+            stl = stl.Where(x => !string.IsNullOrEmpty(x.Path) && File.Exists(x.Path)).ToList();
             if (scad.Count == 0 && stl.Count == 0) ScanFallback(scad, stl);
             scad = scad.OrderByDescending(x => x.Mtime).Take(list.RowCount).ToList();
             stl = stl.OrderByDescending(x => x.Mtime).Take(list.RowCount).ToList();
@@ -809,6 +822,52 @@ namespace ScadRecent
             catch { }
         }
 
+        void ApplyRenamedPath(string oldPath, string newPath)
+        {
+            ReplacePath(list.LeftFiles, oldPath, newPath);
+            ReplacePath(list.RightFiles, oldPath, newPath);
+            if (list.Selected.Remove(oldPath)) list.Selected.Add(newPath);
+            ReplaceMapKey(previewPaths, oldPath, newPath);
+            ReplaceMapKey(renderErrors, oldPath, newPath);
+            if (string.Equals(hoveredPreviewPath, oldPath, StringComparison.OrdinalIgnoreCase)) hoveredPreviewPath = newPath;
+            list.SetFiles(list.LeftFiles, list.RightFiles);
+            list.Invalidate();
+        }
+
+        static void ReplacePath(List<string> paths, string oldPath, string newPath)
+        {
+            if (paths == null) return;
+            for (int i = 0; i < paths.Count; i++)
+                if (string.Equals(paths[i], oldPath, StringComparison.OrdinalIgnoreCase)) paths[i] = newPath;
+        }
+
+        static void ReplaceMapKey(Dictionary<string, string> map, string oldPath, string newPath)
+        {
+            string value;
+            if (!map.TryGetValue(oldPath, out value)) return;
+            map.Remove(oldPath);
+            map[newPath] = value;
+        }
+
+        void RenameFile(string path, string name)
+        {
+            try
+            {
+                string folder = Path.GetDirectoryName(path);
+                string extension = Path.GetExtension(path);
+                string target = Path.Combine(folder, name + extension);
+                if (string.Equals(path, target, StringComparison.OrdinalIgnoreCase))
+                {
+                    LoadData();
+                    return;
+                }
+                if (File.Exists(target)) { Notify("Файл с таким именем уже есть", true); return; }
+                File.Move(path, target);
+                ApplyRenamedPath(path, target);
+            }
+            catch (Exception ex) { Notify("Не удалось переименовать: " + ex.Message, true); }
+        }
+
         void Reveal(string path)
         {
             try { Process.Start("explorer.exe", "/select,\"" + path + "\""); } catch { }
@@ -915,12 +974,14 @@ namespace ScadRecent
 
         void DeleteFile(string path)
         {
+            PrepareRestore(path);
             try
             {
                 FileSystem.DeleteFile(path, UIOption.OnlyErrorDialogs, RecycleOption.SendToRecycleBin);
+                if (File.Exists(path)) ClearRestore();
                 LoadData();
             }
-            catch { Notify("Не удалось удалить: " + Path.GetFileName(path), true); }
+            catch { ClearRestore(); Notify("Не удалось удалить: " + Path.GetFileName(path), true); }
         }
 
         void DeleteSelected()
@@ -936,18 +997,103 @@ namespace ScadRecent
             {
                 try
                 {
+                    PrepareRestore(path);
                     FileSystem.DeleteFile(path, UIOption.OnlyErrorDialogs, RecycleOption.SendToRecycleBin);
                     if (!File.Exists(path)) deleted++;
+                    else ClearRestore();
                 }
-                catch { }
+                catch { ClearRestore(); }
             }
             if (deleted == 0)
             {
+                ClearRestore();
                 Notify("Не удалось удалить", true);
                 return;
             }
             list.Selected.Clear();
             LoadData();
+        }
+
+        void LoadRestoreState()
+        {
+            try
+            {
+                if (!File.Exists(restoreData) || !File.Exists(restoreMeta)) return;
+                string path = File.ReadAllText(restoreMeta).Trim();
+                if (string.IsNullOrEmpty(path) || !Path.IsPathRooted(path)) return;
+                restorePath = path;
+                list.RestoreAvailable = true;
+            }
+            catch { }
+        }
+
+        void PrepareRestore(string path)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
+                Directory.CreateDirectory(Path.GetDirectoryName(restoreData));
+                string dataTemp = restoreData + ".tmp";
+                string metaTemp = restoreMeta + ".tmp";
+                File.Copy(path, dataTemp, true);
+                File.WriteAllText(metaTemp, path, new UTF8Encoding(false));
+                if (File.Exists(restoreData)) File.Delete(restoreData);
+                if (File.Exists(restoreMeta)) File.Delete(restoreMeta);
+                File.Move(dataTemp, restoreData);
+                File.Move(metaTemp, restoreMeta);
+                restorePath = path;
+                list.RestoreAvailable = true;
+                list.Invalidate();
+            }
+            catch { ClearRestore(); }
+        }
+
+        void ClearRestore()
+        {
+            restorePath = null;
+            try { if (File.Exists(restoreData)) File.Delete(restoreData); } catch { }
+            try { if (File.Exists(restoreMeta)) File.Delete(restoreMeta); } catch { }
+            list.RestoreAvailable = false;
+            list.Invalidate();
+        }
+
+        void RestoreLastFile()
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(restorePath) || !File.Exists(restoreData))
+                {
+                    ClearRestore();
+                    return;
+                }
+                if (File.Exists(restorePath))
+                {
+                    Notify("Файл уже существует: " + Path.GetFileName(restorePath), true);
+                    return;
+                }
+                string folder = Path.GetDirectoryName(restorePath);
+                Directory.CreateDirectory(folder);
+                File.Copy(restoreData, restorePath, false);
+                string restored = restorePath;
+                ClearRestore();
+                string ext = Path.GetExtension(restored);
+                if (string.Equals(ext, ".stl", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!list.RightFiles.Contains(restored, StringComparer.OrdinalIgnoreCase)) list.RightFiles.Insert(0, restored);
+                }
+                else if (!list.LeftFiles.Contains(restored, StringComparer.OrdinalIgnoreCase))
+                {
+                    list.LeftFiles.Insert(0, restored);
+                }
+                list.SetFiles(list.LeftFiles, list.RightFiles);
+                list.Invalidate();
+            }
+            catch (Exception ex) { Notify("Не удалось восстановить: " + ex.Message, true); }
+        }
+
+        public void SetRenameIcon(int index)
+        {
+            list.SetRenameIcon(index);
         }
 
         protected override void OnFormClosed(FormClosedEventArgs e)
@@ -956,6 +1102,7 @@ namespace ScadRecent
             outsideWatch.Stop();
             if (escapeHook != null) escapeHook.Dispose();
             preview.HideImage();
+            list.CancelInlineRename();
             preview.Dispose();
             lock (previewCacheLock)
             {

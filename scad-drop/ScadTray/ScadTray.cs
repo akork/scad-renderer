@@ -135,6 +135,7 @@ namespace ScadTray
         readonly string iconSettings;
         int iconIndex;
         int iconPercent = 100;
+        int renameIconIndex;
         RecentForm recentForm;
 
         public TrayContext()
@@ -280,6 +281,8 @@ namespace ScadTray
                 int index, percent;
                 if (parts.Length > 0 && int.TryParse(parts[0], out index) && index >= 0 && index < IconNames.Length) iconIndex = index;
                 if (parts.Length > 1 && int.TryParse(parts[1], out percent) && IconPercents.Contains(percent)) iconPercent = percent;
+                int rename;
+                if (parts.Length > 2 && int.TryParse(parts[2], out rename) && rename >= 0 && rename < RenameIcon.Count) renameIconIndex = rename;
             }
             catch { }
         }
@@ -289,7 +292,7 @@ namespace ScadTray
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(iconSettings));
-                File.WriteAllText(iconSettings, iconIndex + " " + iconPercent);
+                File.WriteAllText(iconSettings, iconIndex + " " + iconPercent + " " + renameIconIndex);
             }
             catch { }
         }
@@ -338,6 +341,44 @@ namespace ScadTray
             SaveIconStyle();
             ApplyIcon();
             BuildMenu();
+        }
+
+        void SetRenameIcon(int index)
+        {
+            renameIconIndex = Math.Max(0, Math.Min(RenameIcon.Count - 1, index));
+            SaveIconStyle();
+            if (recentForm != null && !recentForm.IsDisposed) recentForm.SetRenameIcon(renameIconIndex);
+            if (menu.Visible) menu.Close();
+            BuildMenu();
+        }
+
+        ToolStripDropDown BuildRenameIconDropDown()
+        {
+            var panel = new TableLayoutPanel();
+            panel.ColumnCount = 5;
+            panel.RowCount = 2;
+            panel.AutoSize = true;
+            panel.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            panel.Padding = new Padding(4);
+            panel.Margin = Padding.Empty;
+            panel.BackColor = Color.FromArgb(246, 247, 249);
+            for (int i = 0; i < RenameIcon.Count; i++)
+            {
+                int index = i;
+                var cell = new RenameIconChoice(index, index == renameIconIndex);
+                cell.Click += delegate { SetRenameIcon(index); };
+                panel.Controls.Add(cell, i % 5, i / 5);
+            }
+            var host = new ToolStripControlHost(panel);
+            host.AutoSize = true;
+            host.Margin = Padding.Empty;
+            host.Padding = Padding.Empty;
+            var drop = new ToolStripDropDown();
+            drop.AutoSize = true;
+            drop.Padding = Padding.Empty;
+            drop.BackColor = Color.FromArgb(246, 247, 249);
+            drop.Items.Add(host);
+            return drop;
         }
 
         void SetIconScale(int percent)
@@ -479,6 +520,9 @@ namespace ScadTray
                 item.Click += delegate { SetIconStyle(index); };
                 iconMenu.DropDownItems.Add(item);
             }
+            var renameIconMenu = new ToolStripMenuItem("Карандаш переименования");
+            renameIconMenu.DropDown = BuildRenameIconDropDown();
+            iconMenu.DropDownItems.Add(renameIconMenu);
             iconMenu.DropDownItems.Add(new ToolStripSeparator());
             var sizeMenu = new ToolStripMenuItem("Размер рисунка");
             foreach (int percent in IconPercents)
@@ -596,6 +640,8 @@ namespace ScadTray
             catch { }
         }
 
+
+
         void ShowRecent()
         {
             OpenTrace("ShowRecent start");
@@ -621,7 +667,7 @@ namespace ScadTray
                 }
                 string index = Path.Combine(stateDir, "library", "index.json");
                 OpenTrace("before RecentForm ctor");
-                recentForm = new RecentForm(root, index, backend, anchorTop, anchorX);
+                recentForm = new RecentForm(root, index, backend, anchorTop, anchorX, renameIconIndex);
                 OpenTrace("after RecentForm ctor");
                 recentForm.FormClosed += delegate { recentForm = null; };
                 OpenTrace("before Show");
@@ -738,6 +784,39 @@ namespace ScadTray
             tray.Visible = false;
             tray.Dispose();
             ExitThread();
+        }
+    }
+
+    sealed class RenameIconChoice : Control
+    {
+        readonly int index;
+        bool selected;
+        bool hover;
+
+        public RenameIconChoice(int index, bool selected)
+        {
+            this.index = index;
+            this.selected = selected;
+            Size = new Size(44, 44);
+            Margin = new Padding(2);
+            TabStop = false;
+            Cursor = Cursors.Hand;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+            SetStyle(ControlStyles.Selectable, false);
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.Clear(Color.FromArgb(246, 247, 249));
+            Bitmap tile = RenameIcon.GetTile(index, 36);
+            e.Graphics.DrawImage(tile, (Width - 36) / 2, (Height - 36) / 2, 36, 36);
+            if (selected || hover)
+            {
+                using (var pen = new Pen(selected ? Theme.Accent : Color.FromArgb(190, Theme.Accent), selected ? 2f : 1f))
+                    e.Graphics.DrawRectangle(pen, 1, 1, Width - 3, Height - 3);
+            }
         }
     }
 
