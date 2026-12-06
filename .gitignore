@@ -51,3 +51,6 @@ scad-drop/ScadTray/*.exe
 scad-drop/ScadTray/*.pdb
 scad-drop/tests/inline-out/
 scad-drop/tests/InlineEditorHarness.exe
+!/REVIEW.md
+!/source-archive/
+!source-archive/**
