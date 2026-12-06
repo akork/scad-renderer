@@ -5,4 +5,3 @@
 *.bat text eol=crlf
 *.png binary
 *.stl binary
-source-archive/** export-ignore
