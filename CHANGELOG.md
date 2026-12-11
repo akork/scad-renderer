@@ -6,6 +6,13 @@ Technical details, implementation attempts and architecture decisions belong in
 commit bodies, an optional `DEVLOG.md`, or ADRs — not in this file. The format
 follows Keep a Changelog and the project uses semantic versioning.
 
+## [1.9.1] - 2026-12-11
+
+### Fixed
+
+- Бейдж версий больше не обрезается снизу: его высота считается по реальному размеру текста, а не фиксированным 18 px, и центрируется в строке.
+
+
 ## [1.9.0] - 2026-12-11
 
 ### Added

@@ -1,12 +1,13 @@
 param()
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-$editor = Join-Path $root 'scad-drop\ScadRecent\DualList.cs'
+$editor = Join-Path $root 'scad-drop\DualList\DualList.cs'
+$icon = Join-Path $root 'scad-drop\DualList\RenameIcon.cs'
 $theme = Join-Path $root 'scad-drop\Theme.cs'
 $harness = Join-Path $PSScriptRoot 'InlineEditorHarness.cs'
 $exe = Join-Path $PSScriptRoot 'InlineEditorHarness.exe'
 $csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-& $csc /nologo /target:exe "/out:$exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Core.dll /reference:System.Web.Extensions.dll /reference:Microsoft.VisualBasic.dll $theme $editor $harness | Out-Null
+& $csc /nologo /target:exe "/out:$exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Core.dll /reference:System.Web.Extensions.dll /reference:Microsoft.VisualBasic.dll $theme $icon $editor $harness | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'harness compile failed' }
 & $exe | Out-Null
 $report = Get-Content (Join-Path $PSScriptRoot 'inline-out\report.txt')

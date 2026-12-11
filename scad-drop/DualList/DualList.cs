@@ -1,8 +1,7 @@
 // Двухколоночный список последних файлов — самостоятельный модуль для иконки в трее.
 //
-// Модуль ничего не знает о ShotTool: наружу отдаются данные и обработчики, поэтому любое
-// действие можно заменить одной строкой в вызывающем коде. Файл можно скопировать
-// в другой проект вместе с этим файлом.
+// Модуль не зависит от ScadRecent и Theme: цвета задаёт DualListPalette,
+// иконка лежит рядом в RenameIcon.cs. Его можно скопировать в другой проект.
 //
 // Данные:
 //   list.LeftFiles / list.RightFiles  — имена файлов (свежий — первым в списке, снизу);
@@ -25,6 +24,8 @@
 //   LeftHeaderClick() / RightHeaderClick() — клик по заголовку колонки;
 //   PadButtonDown()         — нажата ли физическая кнопка точпада (для различения
 //                             удержания и tap-and-drag);
+//   RenameSuggestions(path) — имена для Tab-автодополнения (файловая система снаружи);
+//   AgeFor(path)            — подпись возраста файла (файловая система снаружи);
 //   Trace(text)             — диагностические строки в лог.
 //
 // Поведение:
@@ -336,9 +337,9 @@ sealed class DragZoneOverlay : Form
             path.AddArc(outer, start, 72f);
             path.AddArc(inner, start + 72f, -72f);
             path.CloseFigure();
-            Color borderColor = index == 0 ? Color.FromArgb(196, 38, 38) : Theme.Accent;
-            Color fill = hover ? Theme.Accent : Blend(Theme.Accent, Color.FromArgb(232, 232, 232), 42f / 255f);
-            Color fg = hover ? Color.White : Theme.Accent;
+            Color borderColor = index == 0 ? Color.FromArgb(196, 38, 38) : DualListPalette.Accent;
+            Color fill = hover ? DualListPalette.Accent : Blend(DualListPalette.Accent, Color.FromArgb(232, 232, 232), 42f / 255f);
+            Color fg = hover ? Color.White : DualListPalette.Accent;
             using (Brush b = new SolidBrush(fill)) g.FillPath(b, path);
             if (index == 0 && hover && DeleteProgress > 0f)
             {
@@ -366,9 +367,9 @@ sealed class DragZoneOverlay : Form
         int mx = cx + (int)(Math.Cos(mid) * mr);
         int my = cy + (int)(Math.Sin(mid) * mr);
         float local = Math.Max(0f, Math.Min(1f, (appearProgress - index * 0.04f) / 0.70f));
-        Color icon = Color.FromArgb((int)(255 * local), hover ? Color.White : Theme.Accent);
+        Color icon = Color.FromArgb((int)(255 * local), hover ? Color.White : DualListPalette.Accent);
         Rectangle ia = new Rectangle(mx - 28, my - 28, 56, 56);
-        ScadRecent.DualListControl.DrawDropIcon(g, index, ia, icon);
+        DualListUi.DualListControl.DrawDropIcon(g, index, ia, icon);
 
         string label = index == 0 ? "Удалить" : index == 1 ? "Имя" : index == 2 ? "Терминал" : index == 3 ? "Папка" : "Буфер";
         int labelRadius = outer.Width / 2 - 20;
@@ -380,8 +381,8 @@ sealed class DragZoneOverlay : Form
         for (int i = 0; i < 5; i++) DrawSector(e.Graphics, i, i == Hover);
         Rectangle outer = ClientWheel;
         Rectangle inner = InnerWheel;
-        using (Pen p = new Pen(Theme.Accent, 2f)) e.Graphics.DrawEllipse(p, outer);
-        using (Pen p = new Pen(Theme.Accent, 1.6f)) e.Graphics.DrawEllipse(p, inner);
+        using (Pen p = new Pen(DualListPalette.Accent, 2f)) e.Graphics.DrawEllipse(p, outer);
+        using (Pen p = new Pen(DualListPalette.Accent, 1.6f)) e.Graphics.DrawEllipse(p, inner);
     }
     protected override void Dispose(bool disposing)
     {
@@ -1048,7 +1049,7 @@ sealed class AccentCaret : Form
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual;
         TopMost = true;
-        BackColor = Theme.Accent;
+        BackColor = DualListPalette.Accent;
         SetStyle(ControlStyles.Opaque | ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint, true);
     }
     protected override bool ShowWithoutActivation { get { return true; } }
@@ -1078,7 +1079,22 @@ static class Rounded
     }
 }
 
-namespace ScadRecent
+static class DualListPalette
+{
+    public static Color Accent = Color.FromArgb(14, 143, 147);
+    public static Color AccentSoft = Color.FromArgb(215, 244, 244);
+    public static Color Surface = SystemColors.Menu;
+    public static Color Text = SystemColors.MenuText;
+    public static Color Muted = SystemColors.GrayText;
+    public static Color Header = Color.FromArgb(232, 232, 232);
+    public static Color HeaderLine = Color.FromArgb(210, 210, 210);
+    public static Color Separator = Color.FromArgb(190, 190, 190);
+    public static Color RowAlt = Color.FromArgb(247, 247, 247);
+    public static Color NumCell = Color.FromArgb(238, 238, 238);
+    public static Color EditRow = Color.FromArgb(246, 247, 249);
+}
+
+namespace DualListUi
 {
     /// <summary>Две колонки последних файлов: возраст, превью, мультивыбор, корзина.</summary>
     sealed class DualListControl : Control
@@ -1158,6 +1174,12 @@ namespace ScadRecent
         /// <summary>Нажата ли физическая кнопка точпада (false = tap-and-drag).</summary>
         public Func<bool> PadButtonDown;
 
+        /// <summary>Имена для Tab-автодополнения; null — без подсказок.</summary>
+        public Func<string, List<string>> RenameSuggestions;
+
+        /// <summary>Подпись возраста файла для левой ячейки; null — пусто.</summary>
+        public Func<string, string> AgeFor;
+
         public Action LeftHeaderClick;
         public Action OpenSelected;
         public Action RightHeaderClick;
@@ -1167,7 +1189,7 @@ namespace ScadRecent
         const int NumWidth = 44;      // поле времени/галочки
         const int TrashWidth = NumWidth;   // зона корзины = ширине столбца с датами
         const int Gap = 0;            // промежуток между колонками
-        static Color Accent { get { return Theme.Accent; } }   // единый акцент приложения
+        static Color Accent { get { return DualListPalette.Accent; } }   // единый акцент приложения
 
         public int RenameIconIndex;
         public bool RestoreAvailable;
@@ -1304,13 +1326,13 @@ namespace ScadRecent
             smallFont = new Font(font.FontFamily, Math.Max(6.5f, font.SizeInPoints - 2.5f), FontStyle.Regular);
             rowHoverBrush = new SolidBrush(Accent);
             rowSelectedBrush = new SolidBrush(Color.FromArgb(38, Accent.R, Accent.G, Accent.B));
-            rowAltBrush = new SolidBrush(Theme.RowAlt);
+            rowAltBrush = new SolidBrush(DualListPalette.RowAlt);
             numHoverBrush = new SolidBrush(Color.FromArgb(28, 255, 255, 255));
             numSelectedBrush = new SolidBrush(Color.FromArgb(42, Accent.R, Accent.G, Accent.B));
-            numNormalBrush = new SolidBrush(Theme.NumCell);
-            headerBrush = new SolidBrush(Theme.Header);
-            headerLinePen = new Pen(Theme.HeaderLine);
-            columnSepBrush = new SolidBrush(Theme.Separator);
+            numNormalBrush = new SolidBrush(DualListPalette.NumCell);
+            headerBrush = new SolidBrush(DualListPalette.Header);
+            headerLinePen = new Pen(DualListPalette.HeaderLine);
+            columnSepBrush = new SolidBrush(DualListPalette.Separator);
             windowBorderPen = new Pen(Color.FromArgb(255, Accent.R, Accent.G, Accent.B), 3);
             selectionBgBrush = new SolidBrush(Color.Transparent);
             selectionLinePen = new Pen(Accent, 2);
@@ -1320,7 +1342,7 @@ namespace ScadRecent
             padHoldPoll.Interval = 20;
             padHoldPoll.Tick += PadHoldTick;
             padHoldPoll.Start();
-            BackColor = Theme.Surface;
+            BackColor = DualListPalette.Surface;
             tip.InitialDelay = 400;
             tip.ReshowDelay = 100;
             editBox = new InlineRenameBox();
@@ -1365,9 +1387,12 @@ namespace ScadRecent
         /// <summary>Бейдж версий у правого края строки (левее значка ошибки); shift — сдвиг свайпа.</summary>
         Rectangle BadgeBounds(Rectangle row, string text, bool hasError, int shift)
         {
-            int w = TextRenderer.MeasureText(text, smallFont).Width + 10;
+            Size textSize = TextRenderer.MeasureText(text, smallFont);
+            int w = textSize.Width + 10;
+            int h = Math.Max(18, textSize.Height + 2);
+            if (row.Height > 4) h = Math.Min(h, row.Height - 2);
             int right = row.Right - 6 - (hasError ? 22 : 0) + shift;
-            return new Rectangle(right - w, row.Top + (row.Height - 18) / 2, w, 18);
+            return new Rectangle(right - w, row.Top + (row.Height - h) / 2, w, h);
         }
 
         /// <summary>Курсор над бейджем версий строки idx; badgePath — файл этой строки.</summary>
@@ -2060,7 +2085,7 @@ namespace ScadRecent
         void DrawHelp(Graphics g)
         {
             Rectangle body = new Rectangle(0, headerH, Width, Height - headerH);
-            using (Brush shade = new SolidBrush(Color.FromArgb(244, Theme.Surface))) g.FillRectangle(shade, body);
+            using (Brush shade = new SolidBrush(Color.FromArgb(244, DualListPalette.Surface))) g.FillRectangle(shade, body);
             int keyW = (int)(font.Height * 7.2f);
             int line = font.Height + 3;
             int x = 22;
@@ -2074,16 +2099,16 @@ namespace ScadRecent
                 y += line;
                 foreach (string[] row in groups[gi])
                 {
-                    TextRenderer.DrawText(g, row[0], headerFont, new Rectangle(x, y, keyW, line), Theme.Text,
+                    TextRenderer.DrawText(g, row[0], headerFont, new Rectangle(x, y, keyW, line), DualListPalette.Text,
                         TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
-                    TextRenderer.DrawText(g, row[1], font, new Rectangle(x + keyW, y, Width - x * 2 - keyW, line), Theme.Muted,
+                    TextRenderer.DrawText(g, row[1], font, new Rectangle(x + keyW, y, Width - x * 2 - keyW, line), DualListPalette.Muted,
                         TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
                     y += line;
                 }
                 y += 6;
             }
             TextRenderer.DrawText(g, "Esc — закрыть окно", smallFont, new Rectangle(x, body.Bottom - HintHeight - line - 4, Width - x * 2, line),
-                Theme.Muted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+                DualListPalette.Muted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
         }
 
         /// <summary>Полоса разовой подсказки под строками.</summary>
@@ -2095,7 +2120,7 @@ namespace ScadRecent
             g.FillRectangle(headerBrush, band);
             g.DrawLine(headerLinePen, 0, band.Top, Width, band.Top);
             TextRenderer.DrawText(g, HintText, smallFont, new Rectangle(band.Left + 10, band.Top, band.Width - 20, band.Height),
-                Theme.Muted, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                DualListPalette.Muted, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
         }
 
         // --- Индексация строк ---
@@ -2132,22 +2157,6 @@ namespace ScadRecent
             int j = idx - RowCount;
             int fj = RowCount - 1 - j;
             return fj < RightFiles.Count ? RightFiles[fj] : null;
-        }
-
-        /// <summary>Возраст файла в виде 05m, 12h, 03d, 02M, 01y.</summary>
-        static string AgeLabel(string path)
-        {
-            try
-            {
-                TimeSpan age = DateTime.Now - File.GetLastWriteTime(path);
-                if (age.TotalMilliseconds < 0) age = TimeSpan.Zero;
-                if (age.TotalMinutes < 60) return ((int)age.TotalMinutes).ToString("00") + "m";
-                if (age.TotalHours < 24) return ((int)age.TotalHours).ToString("00") + "h";
-                if (age.TotalDays < 30) return ((int)age.TotalDays).ToString("00") + "d";
-                if (age.TotalDays < 365) return ((int)(age.TotalDays / 30)).ToString("00") + "M";
-                return ((int)(age.TotalDays / 365)).ToString("00") + "y";
-            }
-            catch { return ""; }
         }
 
         // --- Режим выделения ---
@@ -2248,7 +2257,7 @@ namespace ScadRecent
             if (selectionAnim <= 0.001f) return;
             float alpha = Math.Max(0f, Math.Min(1f, selectionAnim));
             int offset = (int)(-(1f - selectionAnim) * Width);
-            selectionBgBrush.Color = Color.FromArgb((int)(255 * alpha), Theme.AccentSoft.R, Theme.AccentSoft.G, Theme.AccentSoft.B);
+            selectionBgBrush.Color = Color.FromArgb((int)(255 * alpha), DualListPalette.AccentSoft.R, DualListPalette.AccentSoft.G, DualListPalette.AccentSoft.B);
             g.FillRectangle(selectionBgBrush, offset, 0, Width, headerH);
             selectionLinePen.Color = Color.FromArgb((int)(255 * alpha), Accent.R, Accent.G, Accent.B);
             g.DrawLine(selectionLinePen, Math.Max(0, offset), headerH - 1, Width, headerH - 1);
@@ -2551,7 +2560,7 @@ namespace ScadRecent
         {
             long paintStart = Stopwatch.GetTimestamp();
             Graphics g = e.Graphics;
-            g.Clear(Theme.Surface);
+            g.Clear(DualListPalette.Surface);
 
             DrawHeader(g, 0, LeftHeader, 0, colW);
             DrawHeader(g, colW + Gap, RightHeader, 1, colW);
@@ -2609,7 +2618,7 @@ namespace ScadRecent
         {
             Rectangle headerRect = new Rectangle(x, 0, width, headerH);
             g.FillRectangle(headerBrush, headerRect);
-            TextRenderer.DrawText(g, header, headerFont, new Rectangle(x, 0, width, headerH), Theme.Text,
+            TextRenderer.DrawText(g, header, headerFont, new Rectangle(x, 0, width, headerH), DualListPalette.Text,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
             g.DrawLine(headerLinePen, x, headerH - 1, x + width, headerH - 1);
         }
@@ -2653,8 +2662,8 @@ namespace ScadRecent
                 else if (selected) g.FillRectangle(rowSelectedBrush, r);
                 else if (i % 2 == 1) g.FillRectangle(rowAltBrush, r);
 
-                Color rowText = hover ? Color.White : Theme.Text;
-                Color rowMuted = hover ? Color.White : Theme.Muted;
+                Color rowText = hover ? Color.White : DualListPalette.Text;
+                Color rowMuted = hover ? Color.White : DualListPalette.Muted;
 
                 // Сдвиг строки за пальцами; в освободившейся полосе — крупная иконка действия.
                 int cs = (idx == swipeIndex) ? (int)Math.Round(swipeOffset) : 0;
@@ -2692,7 +2701,7 @@ namespace ScadRecent
                 }
                 else
                 {
-                    string text = fileIndex < files.Count ? AgeLabel(files[fileIndex]) : "";
+                    string text = fileIndex < files.Count && AgeFor != null ? AgeFor(files[fileIndex]) : "";
                     TextRenderer.DrawText(g, text, smallFont, numRect, rowMuted,
                         TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
                 }
@@ -2717,7 +2726,7 @@ namespace ScadRecent
                     if (badgeRect.Width > 0)
                     {
                         g.SmoothingMode = SmoothingMode.AntiAlias;
-                        using (GraphicsPath pill = Rounded.Rect(badgeRect.Left, badgeRect.Top, badgeRect.Width, badgeRect.Height, 9))
+                        using (GraphicsPath pill = Rounded.Rect(badgeRect.Left, badgeRect.Top, badgeRect.Width, badgeRect.Height, Math.Max(4, badgeRect.Height / 2)))
                         using (Brush pillFill = new SolidBrush(hover ? Color.FromArgb(70, 255, 255, 255) : Color.FromArgb(40, Accent.R, Accent.G, Accent.B)))
                             g.FillPath(pillFill, pill);
                         TextRenderer.DrawText(g, versions, smallFont, badgeRect, hover ? Color.White : Accent,
@@ -2742,24 +2751,6 @@ namespace ScadRecent
         static Color EditRowColor
         {
             get { return SwipeRenameColor; }
-        }
-
-        List<string> CollectRenameSuggestions(string path)
-        {
-            List<string> names = new List<string>();
-            try
-            {
-                string folder = Path.GetDirectoryName(path);
-                string ext = Path.GetExtension(path);
-                string pattern = string.IsNullOrEmpty(ext) ? "*" : "*" + ext;
-                foreach (string file in Directory.GetFiles(folder, pattern, SearchOption.TopDirectoryOnly))
-                {
-                    string name = Path.GetFileNameWithoutExtension(file);
-                    if (!string.IsNullOrEmpty(name)) names.Add(name);
-                }
-            }
-            catch { }
-            return names;
         }
 
         Bitmap CaptureEditRow(Rectangle row)
@@ -2947,7 +2938,7 @@ namespace ScadRecent
             editBox.SuppressDecorations = false;
             editBox.Text = Path.GetFileNameWithoutExtension(path);
             editBox.ResetUndo();
-            editBox.SetSuggestions(CollectRenameSuggestions(path));
+            editBox.SetSuggestions(RenameSuggestions != null ? RenameSuggestions(path) : new List<string>());
             int visualRow = RowCount - 1 - idx;
             int x = left ? 0 : colW + Gap;
             int y = headerH + visualRow * rowH;
@@ -3017,7 +3008,7 @@ namespace ScadRecent
 
         void ApplyEditAppearance(float p)
         {
-            Color rowBg = Theme.EditRow;
+            Color rowBg = DualListPalette.EditRow;
             // Opening: the strip is already purple, only the text fades in.
             // Closing: hold the purple for the first half, then fade the strip.
             editFade = editClosing ? Math.Min(1f, p * 2f) : 1f;

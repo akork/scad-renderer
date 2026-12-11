@@ -15,15 +15,17 @@ one place:
 powershell -ExecutionPolicy Bypass -File .\packaging\build-csharp.ps1 -OutDir .\out
 ```
 
-## Build installer
+## Release installer
 
-Requires Inno Setup 6:
+Official installers are built and published by CI/GitHub. Do not build the installer
+locally for a release or for Scoop.
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\packaging\build-installer.ps1
-```
+For local UI testing use `build-release.ps1` and run the application from
+`release\SCADRenderer-<VERSION>-win64`; that folder is not a release artifact and does
+not need to be pushed.
 
-Output:
+`build-installer.ps1` is for debugging the installer itself only. It requires Inno Setup 6
+and writes:
 
 ```text
 release\SCADRendererSetup-<VERSION>.exe

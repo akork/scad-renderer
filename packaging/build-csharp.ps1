@@ -25,6 +25,7 @@ if (-not (Test-Path -LiteralPath $csc)) {
 }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
+$dualDir = Join-Path $project 'scad-drop\DualList'
 $recentDir = Join-Path $project 'scad-drop\ScadRecent'
 $trayDir = Join-Path $project 'scad-drop\ScadTray'
 $uiaDir = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\WPF'
@@ -41,7 +42,8 @@ $uiaDir = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\WPF'
     "/reference:$(Join-Path $uiaDir 'UIAutomationClient.dll')" `
     "/reference:$(Join-Path $uiaDir 'UIAutomationTypes.dll')" `
     (Join-Path $project 'scad-drop\Theme.cs') `
-    (Join-Path $recentDir 'DualList.cs') `
+    (Join-Path $dualDir 'RenameIcon.cs') `
+    (Join-Path $dualDir 'DualList.cs') `
     (Join-Path $recentDir 'Touchpad.cs') `
     (Join-Path $recentDir 'ScadRecent.cs')
 if ($LASTEXITCODE -ne 0) {
@@ -61,8 +63,9 @@ if ($LASTEXITCODE -ne 0) {
     "/reference:$(Join-Path $uiaDir 'UIAutomationClient.dll')" `
     "/reference:$(Join-Path $uiaDir 'UIAutomationTypes.dll')" `
     (Join-Path $project 'scad-drop\Theme.cs') `
+    (Join-Path $dualDir 'RenameIcon.cs') `
     (Join-Path $trayDir 'ScadTray.cs') `
-    (Join-Path $recentDir 'DualList.cs') `
+    (Join-Path $dualDir 'DualList.cs') `
     (Join-Path $recentDir 'Touchpad.cs') `
     (Join-Path $recentDir 'ScadRecent.cs')
 if ($LASTEXITCODE -ne 0) {

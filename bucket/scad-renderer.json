@@ -1,10 +1,10 @@
 {
-    "version": "1.3.3",
+    "version": "1.9.1",
     "description": "OpenSCAD variant renderer with PNG/STL output, gallery and slicer slots.",
     "homepage": "https://github.com/akork/scad-renderer",
     "license": "Freeware",
-    "url": "https://github.com/akork/scad-renderer/releases/download/v1.3.3/SCADRenderer-1.3.3-win64.zip",
-    "hash": "0daa9f24e4caf447f859674d0e64c99ae2aa570bb3eb1a17e22096322a63a64f",
+    "url": "https://github.com/akork/scad-renderer/releases/download/v1.9.1/SCADRenderer-1.9.1-win64.zip",
+    "hash": "aa74840f240b72bcf7983391a8c859443b4385ee1a0c1a6bb60b1c3dd52a50f0",
     "bin": [
         [
             "SCADRenderer.exe",

@@ -17,6 +17,7 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using System.Windows.Automation;
 using Microsoft.VisualBasic.FileIO;
+using DualListUi;
 
 namespace ScadRecent
 {
@@ -374,6 +375,17 @@ namespace ScadRecent
             this.root = root;
             this.roots = roots != null && roots.Length > 0 ? roots : new string[] { root };
             Theme.Load(Path.GetDirectoryName(backend));
+            DualListPalette.Accent = Theme.Accent;
+            DualListPalette.AccentSoft = Theme.AccentSoft;
+            DualListPalette.Surface = Theme.Surface;
+            DualListPalette.Text = Theme.Text;
+            DualListPalette.Muted = Theme.Muted;
+            DualListPalette.Header = Theme.Header;
+            DualListPalette.HeaderLine = Theme.HeaderLine;
+            DualListPalette.Separator = Theme.Separator;
+            DualListPalette.RowAlt = Theme.RowAlt;
+            DualListPalette.NumCell = Theme.NumCell;
+            DualListPalette.EditRow = Theme.EditRow;
             list = new DualListControl();   // after Theme.Load: the brushes are built from the palette
             this.indexPath = indexPath;
             this.backend = backend;
@@ -414,6 +426,8 @@ namespace ScadRecent
             list.SwipeDelete = DeleteFile;
             list.SwipeCopy = CopyFileSilent;
             list.Rename = RenameFile;
+            list.RenameSuggestions = CollectRenameSuggestions;
+            list.AgeFor = AgeLabel;
             list.RestoreLast = RestoreLastFile;
             list.OpenSelected = OpenSelected;
             try
@@ -914,6 +928,39 @@ namespace ScadRecent
             if (!map.TryGetValue(oldPath, out value)) return;
             map.Remove(oldPath);
             map[newPath] = value;
+        }
+
+        static string AgeLabel(string path)
+        {
+            try
+            {
+                TimeSpan age = DateTime.Now - File.GetLastWriteTime(path);
+                if (age.TotalMilliseconds < 0) age = TimeSpan.Zero;
+                if (age.TotalMinutes < 60) return ((int)age.TotalMinutes).ToString("00") + "m";
+                if (age.TotalHours < 24) return ((int)age.TotalHours).ToString("00") + "h";
+                if (age.TotalDays < 30) return ((int)age.TotalDays).ToString("00") + "d";
+                if (age.TotalDays < 365) return ((int)(age.TotalDays / 30)).ToString("00") + "M";
+                return ((int)(age.TotalDays / 365)).ToString("00") + "y";
+            }
+            catch { return ""; }
+        }
+
+        static List<string> CollectRenameSuggestions(string path)
+        {
+            List<string> names = new List<string>();
+            try
+            {
+                string folder = Path.GetDirectoryName(path);
+                string ext = Path.GetExtension(path);
+                string pattern = string.IsNullOrEmpty(ext) ? "*" : "*" + ext;
+                foreach (string file in Directory.GetFiles(folder, pattern, System.IO.SearchOption.TopDirectoryOnly))
+                {
+                    string name = Path.GetFileNameWithoutExtension(file);
+                    if (!string.IsNullOrEmpty(name)) names.Add(name);
+                }
+            }
+            catch { }
+            return names;
         }
 
         void RenameFile(string path, string name)
