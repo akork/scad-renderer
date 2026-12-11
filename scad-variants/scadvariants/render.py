@@ -254,10 +254,12 @@ def _run(
         # subprocess.run() on Windows can leave the child alive in some
         # environments.  Kill the whole tree explicitly and reap it.
         if os.name == "nt":
+            # The output is not needed.  Not decoding it also avoids the
+            # cp866 (OEM) text of a Russian taskkill being read as cp1251.
             subprocess.run(
                 ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                capture_output=True,
-                text=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
                 timeout=30,
                 creationflags=_CREATE_NO_WINDOW,
             )

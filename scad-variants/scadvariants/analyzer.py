@@ -1187,9 +1187,3 @@ def geometry_signature(
     h.update(_dependency_fingerprint(deps, dependency_cache))
     return h.hexdigest()
 
-
-def source_text_hash(path: Path) -> str:
-    try:
-        return hashlib.sha256(path.read_bytes()).hexdigest()
-    except OSError:
-        return "<missing>"

@@ -42,15 +42,9 @@ scad-variants/scad_variants.py --once --root "<parent>" --only "<file>"
 
 ## Трей
 
-Установка автозапуска:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\install-tray-autostart.ps1
-```
-
-Трей запускается через `tray-launch.vbs` → `tray-host.ps1`, без видимого окна
-терминала. Host перезапускает дочерний процесс трея по команде
-**«Перезагрузить программу»**.
+Трей — `ScadTray.exe` (C#, собирается `packaging\build-release.ps1`). Автозапуск при
+входе в Windows регистрирует установщик (`SCADRenderer.exe install`), окно терминала
+не появляется. Команда **«Перезагрузить программу»** перезапускает сам `ScadTray.exe`.
 
 В меню трея:
 
@@ -60,6 +54,14 @@ powershell -ExecutionPolicy Bypass -File .\install-tray-autostart.ps1
 - **Недавние рендеры** — имя рендера и дата/время.
   - клик по названию — превью в Edge;
   - клик по иконке папки — открыть папку рендера.
+- **Тема списка** — светлая, тёмная или как в Windows; по желанию — акцентный цвет
+  Windows вместо фирменного бирюзового. Применяется при следующем открытии списка.
+- **Папки наблюдения** — папки, в которых watcher ищет `.scad`: открыть, убрать или
+  добавить. Проверку делает `SCADRenderer.exe roots add|remove` (корень диска и
+  домашняя папка не принимаются, последнюю папку убрать нельзя).
+- **Очистка рендеров** — сколько места занимают рендеры, сколько версий хранить,
+  какие рендеры считать старыми, оставлять ли STL, чистить ли в фоне, и кнопка
+  «Очистить сейчас…» с подтверждением и ожидаемым результатом.
 - **Сервер: ...** — состояние локального gallery server.
 - **Перезагрузить программу**, **Выход**.
 
@@ -77,12 +79,9 @@ scad-variants/state/edge-preview-profile
 
 ```text
 scad_drop.py              контекстный запуск и ожидание галереи
-scad-tray.ps1             WinForms-трей
-tray-host.ps1             скрытый host и перезапуск
-tray-launch.vbs           скрытый запуск host
-start-scad-tray.vbs       ручной запуск трея
+ScadTray\                 C#-трей (ScadTray.exe)
+ScadRecent\               C#-список недавних файлов (ScadRecent.exe)
 install-context-menu.ps1  установка пункта Проводника
-install-tray-autostart.ps1 установка задачи автозапуска
 render-scad.cmd           ручной запуск для отладки
 ```
 

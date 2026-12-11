@@ -2,13 +2,13 @@
 
 - Version source of truth: `VERSION` at the repository root.
 - Local build counter: `BUILD` at the repository root.
-- Current version: `1.8.0` (`VERSION` 1.8.0, `BUILD` 0).
+- Current version: `1.9.0` (`VERSION` 1.9.0, `BUILD` 0).
 - After each completed local change, increment `BUILD`; display
   `VERSION-dev.BUILD`. Before a release, bump `VERSION`, reset `BUILD` to 0,
   then tag the release.
 - Commit body: 1–5 short lines for meaningful changes; one sentence for
   trivial ones. State the test count and result
-  (`Tests: 12 core + 17 scad-drop = 29 passed`); if none ran, say why.
+  (`Tests: 26 core + 4 scad-drop = 30 passed`); if none ran, say why.
   Do not duplicate the changelog.
 - Follow the global `git-versioning` skill (`rc\agents\skills`) for version bumps, commits, tags and pushes.
 - Renderer entry point is the Explorer context menu:
@@ -23,6 +23,11 @@
   python -m unittest discover -s tests
   python -m unittest discover -s ..\scad-drop\tests
   ```
+
+- CI (`.github/workflows/ci.yml`) runs the same tests on Linux and Windows, compiles
+  the C# with `packaging\build-csharp.ps1` and parses every `.ps1`. Compiler flags for
+  `ScadRecent.exe` / `ScadTray.exe` are edited only in that script; adding a C# file
+  means adding it there.
 
 - After a completed local change: increment `BUILD`, update README/version
   metadata and CHANGELOG, run tests, commit as `vX.Y.Z-dev.N: ...`.

@@ -29,6 +29,9 @@ namespace ScadRecent
         public string Preview;
         public string Gallery;
         public string Error;
+        public string Family;   // opaque id shared by name_v1.scad, name_v2.scad ... (empty: unknown)
+        public int Version;
+        public int Others;      // older versions folded into this row
     }
 
     sealed class EscapeHook : IDisposable
@@ -336,33 +339,42 @@ namespace ScadRecent
         static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
 
         readonly string root;
+        readonly string[] roots;
         readonly string indexPath;
         readonly string backend;
         string restoreData;
         string restoreMeta;
         string restorePath;
-        readonly DualListControl list = new DualListControl();
+        readonly DualListControl list;
         readonly PreviewPopup preview = new PreviewPopup();
         readonly TouchpadRaw touchpad;
         readonly EscapeHook escapeHook;
-        readonly System.Windows.Forms.Timer refresh = new System.Windows.Forms.Timer();
         readonly System.Windows.Forms.Timer outsideWatch = new System.Windows.Forms.Timer();
         readonly Dictionary<string, string> previewPaths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string, string> renderErrors = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string, string> versionBadges = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string, Bitmap> previewCache = new Dictionary<string, Bitmap>(StringComparer.OrdinalIgnoreCase);
         readonly HashSet<string> previewsLoading = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         readonly object previewCacheLock = new object();
         string hoveredPreviewPath;
-        string signature = "";
         int anchorTop;
         int anchorX;
         DateTime suppressOutsideUntil = DateTime.MinValue;
 
-        public RecentForm(string root, string indexPath, string backend, int anchorTop, int anchorX, int renameIcon = 0)
+        static readonly string[] HintLines =
+        {
+            "Свайп двумя пальцами влево удаляет, вправо переименовывает · F1 — все клавиши и жесты",
+            "Удержите строку, чтобы выбрать несколько файлов; перетащите файл — колесо действий · F1 — справка",
+            "Стрелки и Enter работают без мыши, Delete удаляет с отменой на 5 секунд · F1 — справка"
+        };
+
+        public RecentForm(string root, string indexPath, string backend, int anchorTop, int anchorX, int renameIcon = 0, string[] roots = null)
         {
             OpenTrace("form ctor start");
             this.root = root;
+            this.roots = roots != null && roots.Length > 0 ? roots : new string[] { root };
             Theme.Load(Path.GetDirectoryName(backend));
+            list = new DualListControl();   // after Theme.Load: the brushes are built from the palette
             this.indexPath = indexPath;
             this.backend = backend;
             string restoreDir = Path.Combine(Path.GetDirectoryName(backend), "scad-variants", "state", "restore-last");
@@ -376,7 +388,7 @@ namespace ScadRecent
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
             AutoScaleMode = AutoScaleMode.None;
-            BackColor = SystemColors.Menu;
+            BackColor = Theme.Surface;
             Padding = Padding.Empty;
             KeyPreview = true;
             TopMost = true;
@@ -390,6 +402,9 @@ namespace ScadRecent
             list.RowCount = 10;
             list.Hover = ShowPreview;
             list.ErrorFor = GetRenderError;
+            list.BadgeFor = GetVersionBadge;
+            list.BadgeClick = OpenVersions;
+            list.HintText = NextHint();
             list.Open = OpenFile;
             list.Copy = CopyFile;
             list.Reveal = Reveal;
@@ -428,11 +443,9 @@ namespace ScadRecent
             }
             catch { }
 
-            refresh.Interval = 1500;
-            refresh.Tick += delegate { ReloadIfChanged(); };
             // The library index changes independently; never rebuild the list
             // while the window is open, because SetFiles resets an active swipe.
-            escapeHook = new EscapeHook(delegate { if (Visible) BeginInvoke((Action)Close); });
+            escapeHook = new EscapeHook(delegate { if (Visible) BeginInvoke((Action)OnEscape); });
 
             outsideWatch.Interval = 50;
             outsideWatch.Tick += delegate
@@ -447,17 +460,35 @@ namespace ScadRecent
                 if (buttonDown && GetWindowRect(Handle, out wr) && GetCursorPos(out cursor) && !wr.Contains(new Point(cursor.X, cursor.Y))) Close();
             };
             outsideWatch.Start();
+        }
 
-            KeyDown += delegate(object sender, KeyEventArgs e)
-            {
-                if (e.KeyCode == Keys.Enter) OpenSelected();
-            };
+        /// <summary>Esc closes the help or cancels a rename / pending delete first; otherwise the window.</summary>
+        void OnEscape()
+        {
+            if (!Visible) return;
+            if (list.DismissTransient()) return;
+            Close();
         }
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
-            if (keyData == Keys.Escape) { Close(); return true; }
+            if (list.HandleKey(keyData)) return true;
+            if (keyData == Keys.Escape) { OnEscape(); return true; }
             return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        /// <summary>One-time hint under the list: the first three launches, one line each.</summary>
+        string NextHint()
+        {
+            try
+            {
+                string appRoot = Path.GetDirectoryName(backend);
+                int shown = UiSettings.Int(UiSettings.Read(appRoot), "hint_shows", 0);
+                if (shown < 0 || shown >= HintLines.Length) return "";
+                UiSettings.Set(appRoot, "hint_shows", shown + 1);
+                return HintLines[shown];
+            }
+            catch { return ""; }
         }
 
         protected override void OnShown(EventArgs e)
@@ -484,19 +515,6 @@ namespace ScadRecent
             Close();
         }
 
-        void ReloadIfChanged()
-        {
-            if (list.SwipeActive) return;
-            try
-            {
-                string stamp = File.Exists(indexPath) ? File.GetLastWriteTimeUtc(indexPath).Ticks.ToString() : "";
-                if (stamp == signature) return;
-                signature = stamp;
-                LoadData();
-            }
-            catch { }
-        }
-
         void LoadData()
         {
             OpenTrace("LoadData start");
@@ -516,10 +534,14 @@ namespace ScadRecent
             scad = scad.Where(x => !string.IsNullOrEmpty(x.Path) && File.Exists(x.Path)).ToList();
             stl = stl.Where(x => !string.IsNullOrEmpty(x.Path) && File.Exists(x.Path)).ToList();
             if (scad.Count == 0 && stl.Count == 0) ScanFallback(scad, stl);
+            scad = FoldVersions(scad);
             scad = scad.OrderByDescending(x => x.Mtime).Take(list.RowCount).ToList();
             stl = stl.OrderByDescending(x => x.Mtime).Take(list.RowCount).ToList();
             previewPaths.Clear();
             renderErrors.Clear();
+            versionBadges.Clear();
+            foreach (var item in scad)
+                if (item.Others > 0) versionBadges[item.Path] = "v" + item.Version + " · ещё " + item.Others;
             foreach (var item in scad) if (!string.IsNullOrEmpty(item.Error)) renderErrors[item.Path] = item.Error;
             foreach (var item in scad) if (!string.IsNullOrEmpty(item.Contact)) previewPaths[item.Path] = item.Contact;
             foreach (var item in stl) if (!string.IsNullOrEmpty(item.Preview)) previewPaths[item.Path] = item.Preview;
@@ -556,9 +578,54 @@ namespace ScadRecent
                     Preview = TextValue(map, "preview"),
                     Gallery = TextValue(map, "gallery"),
                     Error = TextValue(map, "error"),
+                    Family = TextValue(map, "family"),
+                    Version = (int)Number(map, "version"),
                 });
             }
             return result;
+        }
+
+        /// <summary>
+        /// One row per model: the highest version stands for its family (then the newest file);
+        /// the older versions are only counted, see the badge. Files without a family stay as they are.
+        /// </summary>
+        static List<FileItem> FoldVersions(List<FileItem> items)
+        {
+            var rows = new List<FileItem>();
+            var byFamily = new Dictionary<string, FileItem>(StringComparer.Ordinal);
+            foreach (var item in items)
+            {
+                FileItem current;
+                if (string.IsNullOrEmpty(item.Family) || !byFamily.TryGetValue(item.Family, out current))
+                {
+                    item.Others = 0;
+                    rows.Add(item);
+                    if (!string.IsNullOrEmpty(item.Family)) byFamily[item.Family] = item;
+                    continue;
+                }
+                bool newer = item.Version > current.Version || (item.Version == current.Version && item.Mtime > current.Mtime);
+                if (newer)
+                {
+                    item.Others = current.Others + 1;
+                    rows[rows.IndexOf(current)] = item;
+                    byFamily[item.Family] = item;
+                }
+                else current.Others++;
+            }
+            return rows;
+        }
+
+        string GetVersionBadge(string path)
+        {
+            string text;
+            return !string.IsNullOrEmpty(path) && versionBadges.TryGetValue(path, out text) ? text : null;
+        }
+
+        /// <summary>The versions page of a model: every version, previews side by side, code diff.</summary>
+        void OpenVersions(string path)
+        {
+            Launch("family", path);
+            Close();
         }
 
         static string TextValue(Dictionary<string, object> map, string key)
@@ -576,18 +643,27 @@ namespace ScadRecent
 
         void ScanFallback(List<FileItem> scad, List<FileItem> stl)
         {
-            if (!Directory.Exists(root)) return;
-            foreach (var path in Directory.GetFiles(root, "*.scad"))
+            foreach (string folder in roots)
             {
-                var renderDir = Path.Combine(root, Path.GetFileNameWithoutExtension(path) + "_renders");
-                var contact = Path.Combine(renderDir, "contact.png");
-                scad.Add(new FileItem { Path = path, Name = Path.GetFileName(path), Mtime = File.GetLastWriteTime(path).ToUniversalTime().Subtract(new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds, Contact = File.Exists(contact) ? contact : "", Gallery = Path.Combine(renderDir, "index.html") });
+                if (!Directory.Exists(folder)) continue;
+                foreach (var path in Directory.GetFiles(folder, "*.scad"))
+                {
+                    var renderDir = RenderDirOf(path);
+                    var contact = Path.Combine(renderDir, "contact.png");
+                    scad.Add(new FileItem { Path = path, Name = Path.GetFileName(path), Mtime = File.GetLastWriteTime(path).ToUniversalTime().Subtract(new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds, Contact = File.Exists(contact) ? contact : "", Gallery = Path.Combine(renderDir, "index.html") });
+                }
+                foreach (var path in Directory.GetFiles(folder, "*.stl"))
+                {
+                    if (File.Exists(Path.Combine(folder, Path.GetFileNameWithoutExtension(path) + ".scad"))) continue;
+                    stl.Add(new FileItem { Path = path, Name = Path.GetFileName(path), Mtime = File.GetLastWriteTime(path).ToUniversalTime().Subtract(new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds });
+                }
             }
-            foreach (var path in Directory.GetFiles(root, "*.stl"))
-            {
-                if (File.Exists(Path.Combine(root, Path.GetFileNameWithoutExtension(path) + ".scad"))) continue;
-                stl.Add(new FileItem { Path = path, Name = Path.GetFileName(path), Mtime = File.GetLastWriteTime(path).ToUniversalTime().Subtract(new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds });
-            }
+        }
+
+        /// <summary>The render folder sits next to its source, whichever watched folder that is.</summary>
+        static string RenderDirOf(string scadPath)
+        {
+            return Path.Combine(Path.GetDirectoryName(scadPath), Path.GetFileNameWithoutExtension(scadPath) + "_renders");
         }
 
         string GetRenderError(string path)
@@ -620,13 +696,6 @@ namespace ScadRecent
             // the preview is decoded on the background worker.
             OpenTrace("preview miss " + Path.GetFileName(imagePath));
             QueuePreview(imagePath);
-        }
-
-        void WarmPreviewCache()
-        {
-            OpenTrace("WarmPreviewCache start");
-            foreach (string imagePath in previewPaths.Values)
-                QueuePreview(imagePath);
         }
 
         void QueuePreview(string imagePath)
@@ -728,11 +797,9 @@ namespace ScadRecent
         {
             if (fromLeft)
             {
-                var item = list.LeftFiles.Contains(path) ? path : path;
-                var renderDir = Path.Combine(root, Path.GetFileNameWithoutExtension(item) + "_renders");
-                var gallery = Path.Combine(renderDir, "index.html");
+                var gallery = Path.Combine(RenderDirOf(path), "index.html");
                 if (File.Exists(gallery)) Launch("gallery", gallery);
-                else Launch("render-file", item);
+                else Launch("render-file", path);
             }
             else
             {
@@ -757,8 +824,7 @@ namespace ScadRecent
         {
             if (fromLeft)
             {
-                var renderDir = Path.Combine(root, Path.GetFileNameWithoutExtension(path) + "_renders");
-                var gallery = Path.Combine(renderDir, "index.html");
+                var gallery = Path.Combine(RenderDirOf(path), "index.html");
                 if (File.Exists(gallery)) Launch("gallery", gallery);
                 else Launch("render-file", path);
             }
@@ -829,6 +895,7 @@ namespace ScadRecent
             if (list.Selected.Remove(oldPath)) list.Selected.Add(newPath);
             ReplaceMapKey(previewPaths, oldPath, newPath);
             ReplaceMapKey(renderErrors, oldPath, newPath);
+            ReplaceMapKey(versionBadges, oldPath, newPath);
             if (string.Equals(hoveredPreviewPath, oldPath, StringComparison.OrdinalIgnoreCase)) hoveredPreviewPath = newPath;
             list.SetFiles(list.LeftFiles, list.RightFiles);
             list.Invalidate();
@@ -1098,7 +1165,6 @@ namespace ScadRecent
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
-            refresh.Stop();
             outsideWatch.Stop();
             if (escapeHook != null) escapeHook.Dispose();
             preview.HideImage();

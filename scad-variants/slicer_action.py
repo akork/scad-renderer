@@ -12,21 +12,19 @@ in per-slicer adapters (see scadvariants.slicers).
 from __future__ import annotations
 
 import logging
-import os
-import subprocess
 import sys
 import urllib.parse
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from scadvariants.paths import app_root, resource_root
+from scadvariants.notify import queue_balloon
+from scadvariants.paths import app_root
 from scadvariants.slicers import get_adapter
 from scadvariants.slots import assign_slot, delete_slot
 
 PROJECT_DIR = app_root() / "scad-variants"
 STATE_DIR = PROJECT_DIR / "state"
 LOG_PATH = STATE_DIR / "slicer.log"
-TOAST_SCRIPT = resource_root() / "scadvariants" / "show-toast.ps1"
 LOG = logging.getLogger("scad-slicer")
 
 
@@ -41,39 +39,13 @@ def setup_logging() -> None:
 
 def show_error(message: str) -> None:
     LOG.error("%s", message)
-    notify("Ошибка слайсера", message)
+    notify("Ошибка слайсера", message, error=True)
 
 
-def notify(title: str, body: str) -> None:
-    """Quiet toast: no console window, no focus change."""
-    if sys.platform != "win32" or not TOAST_SCRIPT.is_file():
-        return
-    powershell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / (
-        "System32/WindowsPowerShell/v1.0/powershell.exe"
-    )
-    if not powershell.is_file():
-        return
-    try:
-        subprocess.Popen(
-            [
-                str(powershell),
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                str(TOAST_SCRIPT),
-                "-Title",
-                title,
-                "-Body",
-                body[:500],
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            close_fds=True,
-        )
-    except Exception:
-        LOG.debug("toast failed", exc_info=True)
+def notify(title: str, body: str, *, error: bool = False) -> None:
+    """Queue a tray balloon: no console window, no focus change."""
+    if not queue_balloon(title, body[:500], error=error):
+        LOG.debug("could not queue notification: %s", title)
 
 
 def parse_open_uri(uri: str) -> str:

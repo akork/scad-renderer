@@ -186,8 +186,8 @@ sealed class TouchpadRaw : IDisposable
         }
         finally { Marshal.FreeHGlobal(nameBuffer); }
 
-        // Read access gives us HidD_GetInputReport; raw input itself does not
-        // need it, so fall back to the old zero-access handle.
+        // Try read access first; raw input itself does not need it, so fall
+        // back to a zero-access handle.
         IntPtr handle = CreateFileW(name, 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
         if (handle == new IntPtr(-1)) handle = CreateFileW(name, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
         if (handle == new IntPtr(-1)) { if (!logged) { Log("CreateFile " + Marshal.GetLastWin32Error()); logged = true; } return; }
@@ -201,24 +201,11 @@ sealed class TouchpadRaw : IDisposable
         Log("opened " + name + " inReport=" + inputReportLength);
     }
 
-    /// <summary>Polls the current HID input report; -1 if unavailable.</summary>
-    public int QueryContactCount()
-    {
-        if (deviceHandle == IntPtr.Zero || preparsed == IntPtr.Zero || inputReportLength <= 0) return -1;
-        try
-        {
-            byte[] report = new byte[inputReportLength];
-            report[0] = 4;   // Windows Precision Touchpad input report ID
-            if (!HidD_GetInputReport(deviceHandle, report, report.Length)) return -1;
-            uint count;
-            if (HidP_GetUsageValue(0, 0x0D, 0, 0x54, out count, preparsed, report, (uint)report.Length) != SUCCESS) return -1;
-            return (int)count;
-        }
-        catch { return -1; }
-    }
+    static readonly bool LogEnabled = Environment.GetEnvironmentVariable("SCAD_TOUCHPAD_LOG") == "1";
 
     void Log(string message)
     {
+        if (!LogEnabled) return;
         try { File.AppendAllText(logPath, DateTime.Now.ToString("HH:mm:ss.fff") + "  touchpad " + message + Environment.NewLine); } catch { }
     }
 
@@ -282,8 +269,6 @@ sealed class TouchpadRaw : IDisposable
     static extern IntPtr GetModuleHandleW(string name);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
-    [DllImport("hid.dll")]
-    static extern bool HidD_GetInputReport(IntPtr handle, byte[] report, int length);
     [DllImport("hid.dll")]
     static extern int HidP_GetCaps(IntPtr preparsed, out HIDP_CAPS caps);
     [DllImport("kernel32.dll")]

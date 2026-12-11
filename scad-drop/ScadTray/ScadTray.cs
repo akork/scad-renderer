@@ -120,15 +120,11 @@ namespace ScadTray
 
         readonly string appRoot;
         readonly string backend;
-        readonly string helper;
         readonly string stateDir;
-        readonly string root;
         readonly string version;
         readonly NotifyIcon tray = new NotifyIcon();
         readonly ContextMenuStrip menu = new ContextMenuStrip();
         readonly System.Windows.Forms.Timer tick = new System.Windows.Forms.Timer();
-        readonly string uiSettings;
-        readonly string trayState;
         readonly string progressDir;
         readonly string recentPath;
         readonly string notificationsDir;
@@ -143,11 +139,7 @@ namespace ScadTray
             appRoot = FindAppRoot();
             Theme.Load(appRoot);
             backend = Path.Combine(appRoot, "SCADRenderer.exe");
-            helper = Path.Combine(appRoot, "tray", "ScadRecent.exe");
             stateDir = Path.Combine(appRoot, "scad-variants", "state");
-            root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "Claude");
-            uiSettings = Path.Combine(stateDir, "ui-settings.json");
-            trayState = Path.Combine(appRoot, "scad-drop", "state", "tray.json");
             progressDir = Path.Combine(stateDir, "progress");
             recentPath = Path.Combine(appRoot, "scad-drop", "state", "recent.json");
             notificationsDir = Path.Combine(stateDir, "notifications");
@@ -178,10 +170,6 @@ namespace ScadTray
             notifications.Interval = 800;
             notifications.Tick += delegate { DrainNotifications(); };
             notifications.Start();
-            var guard = new System.Windows.Forms.Timer();
-            guard.Interval = 3000;
-            guard.Tick += delegate { StopPowerShellTrays(); };
-            guard.Start();
         }
 
         internal static string FindAppRoot()
@@ -207,7 +195,7 @@ namespace ScadTray
                 int build;
                 return int.TryParse(b, out build) && build > 0 ? v + "-dev." + build : v;
             }
-            catch { return "1.5.0"; }
+            catch { return "unknown"; }
         }
 
         Icon LoadIcon()
@@ -224,26 +212,6 @@ namespace ScadTray
             return SystemIcons.Application;
         }
 
-        void StopPowerShellTrays()
-        {
-            try
-            {
-                using (var searcher = new ManagementObjectSearcher(
-                    "SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name='powershell.exe'"))
-                {
-                    foreach (ManagementObject item in searcher.Get())
-                    {
-                        string cmd = Convert.ToString(item["CommandLine"]);
-                        if (cmd.IndexOf("scad-tray.ps1", StringComparison.OrdinalIgnoreCase) < 0 &&
-                            cmd.IndexOf("tray-host.ps1", StringComparison.OrdinalIgnoreCase) < 0) continue;
-                        int pid = Convert.ToInt32(item["ProcessId"]);
-                        try { Process.GetProcessById(pid).Kill(); } catch { }
-                    }
-                }
-            }
-            catch { }
-        }
-
         void Notify(string text, ToolTipIcon icon = ToolTipIcon.Info)
         {
             try { tray.ShowBalloonTip(2500, "SCAD Render", text, icon); } catch { }
@@ -251,6 +219,8 @@ namespace ScadTray
 
         void DrainNotifications()
         {
+            BalloonRequest request = Interlocked.Exchange(ref pendingBalloon, null);
+            if (request != null) Notify(request.Text, request.Icon);
             try
             {
                 if (!Directory.Exists(notificationsDir)) return;
@@ -394,7 +364,8 @@ namespace ScadTray
             if (!File.Exists(backend)) return;
             try
             {
-                var psi = new ProcessStartInfo(backend, "watch-library --root \"" + root + "\"");
+                // No --root: the watcher reads the folders from ui-settings.json on every pass.
+                var psi = new ProcessStartInfo(backend, "watch-library");
                 psi.UseShellExecute = false;
                 psi.CreateNoWindow = true;
                 psi.WindowStyle = ProcessWindowStyle.Hidden;
@@ -414,16 +385,6 @@ namespace ScadTray
             catch { return new Dictionary<string, object>(); }
         }
 
-        void WriteJson(string path, Dictionary<string, object> data)
-        {
-            try
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(path));
-                File.WriteAllText(path, new JavaScriptSerializer().Serialize(data), new UTF8Encoding(false));
-            }
-            catch { }
-        }
-
         string Text(Dictionary<string, object> map, string key, string fallback = "")
         {
             object value;
@@ -432,40 +393,20 @@ namespace ScadTray
 
         bool AutoOpen
         {
-            get
-            {
-                var data = ReadJson(uiSettings);
-                object value;
-                return data.TryGetValue("auto_open_results", out value) && value is bool ? (bool)value : true;
-            }
-            set
-            {
-                var data = ReadJson(uiSettings);
-                data["auto_open_results"] = value;
-                WriteJson(uiSettings, data);
-                var old = ReadJson(trayState);
-                old["auto_open_results"] = value;
-                WriteJson(trayState, old);
-            }
+            get { return UiSettings.Bool(UiSettings.Read(appRoot), "auto_open_results", true); }
+            set { UiSettings.Set(appRoot, "auto_open_results", value); }
         }
 
         string SlotsRoot
         {
             get
             {
-                var data = ReadJson(uiSettings);
-                object value;
-                string text = data.TryGetValue("slots_root", out value) && value != null ? value.ToString() : "";
+                string text = UiSettings.Text(UiSettings.Read(appRoot), "slots_root", "");
                 if (string.IsNullOrWhiteSpace(text))
                     text = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "slicer-slots");
                 return text;
             }
-            set
-            {
-                var data = ReadJson(uiSettings);
-                data["slots_root"] = value;
-                WriteJson(uiSettings, data);
-            }
+            set { UiSettings.Set(appRoot, "slots_root", value); }
         }
 
         void BuildMenu()
@@ -535,8 +476,11 @@ namespace ScadTray
             }
             iconMenu.DropDownItems.Add(sizeMenu);
             menu.Items.Add(iconMenu);
+            menu.Items.Add(BuildThemeMenu());
 
             menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(BuildFoldersMenu());
+            menu.Items.Add(BuildCleanupMenu());
             var slots = new ToolStripMenuItem("Слоты: " + SlotsRoot);
             var slotsMenu = new ToolStripMenuItem("Открыть папку слотов");
             slotsMenu.Click += delegate { OpenFolder(SlotsRoot); };
@@ -667,7 +611,8 @@ namespace ScadTray
                 }
                 string index = Path.Combine(stateDir, "library", "index.json");
                 OpenTrace("before RecentForm ctor");
-                recentForm = new RecentForm(root, index, backend, anchorTop, anchorX, renameIconIndex);
+                List<string> roots = UiSettings.WatchRoots(appRoot);
+                recentForm = new RecentForm(roots[0], index, backend, anchorTop, anchorX, renameIconIndex, roots.ToArray());
                 OpenTrace("after RecentForm ctor");
                 recentForm.FormClosed += delegate { recentForm = null; };
                 OpenTrace("before Show");
@@ -742,6 +687,345 @@ namespace ScadTray
                     OpenFolder(dialog.SelectedPath);
                 }
             }
+        }
+
+        // --- Папки наблюдения, очистка рендеров, тема списка ---
+
+        static readonly int[] KeepVersionChoices = { 0, 3, 5, 10, 20 };
+        static readonly int[] MaxAgeChoices = { 0, 30, 90, 180, 365 };
+
+        sealed class BalloonRequest
+        {
+            public string Text;
+            public ToolTipIcon Icon;
+        }
+
+        BalloonRequest pendingBalloon;
+
+        /// <summary>Баллон из фонового потока: его покажет таймер уведомлений в потоке интерфейса.</summary>
+        void PostBalloon(string text, ToolTipIcon icon)
+        {
+            Interlocked.Exchange(ref pendingBalloon, new BalloonRequest { Text = text, Icon = icon });
+        }
+
+        /// <summary>
+        /// Запускает SCADRenderer.exe в фоне; done вызывается в рабочем потоке с кодом выхода,
+        /// stdout и stderr (UTF-8). В done можно только готовить текст и звать PostBalloon.
+        /// </summary>
+        void RunBackend(string arguments, Action<int, string, string> done)
+        {
+            if (!File.Exists(backend))
+            {
+                PostBalloon("Не найден SCADRenderer.exe", ToolTipIcon.Error);
+                return;
+            }
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    var psi = new ProcessStartInfo(backend, arguments);
+                    psi.UseShellExecute = false;
+                    psi.CreateNoWindow = true;
+                    psi.WindowStyle = ProcessWindowStyle.Hidden;
+                    psi.RedirectStandardOutput = true;
+                    psi.RedirectStandardError = true;
+                    psi.StandardOutputEncoding = new UTF8Encoding(false);
+                    psi.StandardErrorEncoding = new UTF8Encoding(false);
+                    psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
+                    psi.EnvironmentVariables["PYTHONUTF8"] = "1";
+                    using (Process process = Process.Start(psi))
+                    {
+                        var output = new StringBuilder();
+                        process.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e)
+                        {
+                            if (e.Data != null) lock (output) output.AppendLine(e.Data);
+                        };
+                        process.BeginOutputReadLine();
+                        string error = process.StandardError.ReadToEnd();
+                        process.WaitForExit();
+                        string text;
+                        lock (output) text = output.ToString();
+                        if (done != null) done(process.ExitCode, text, error);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    PostBalloon("Не удалось запустить SCADRenderer.exe: " + ex.Message, ToolTipIcon.Error);
+                }
+            });
+        }
+
+        /// <summary>Аргумент командной строки: слэши перед закрывающей кавычкой удваиваются.</summary>
+        static string Quote(string text)
+        {
+            int trailing = 0;
+            while (trailing < text.Length && text[text.Length - 1 - trailing] == '\\') trailing++;
+            return "\"" + text.Replace("\"", "") + new string('\\', trailing) + "\"";
+        }
+
+        static string FirstLine(string text, string fallback)
+        {
+            if (text != null)
+                foreach (string line in text.Split('\n'))
+                    if (line.Trim().Length > 0) return line.Trim();
+            return fallback;
+        }
+
+        /// <summary>Знак «&amp;» в пункте меню начинал бы горячую клавишу.</summary>
+        static string Plain(string text)
+        {
+            return text.Replace("&", "&&");
+        }
+
+        static long Number(Dictionary<string, object> map, string key)
+        {
+            object value;
+            if (!map.TryGetValue(key, out value) || value == null || value is string || value is bool) return 0;
+            try { return Convert.ToInt64(value); }
+            catch { return 0; }
+        }
+
+        static string Plural(long n, string one, string few, string many)
+        {
+            long mod100 = n % 100;
+            long mod10 = n % 10;
+            string word = (mod100 >= 11 && mod100 <= 14) ? many
+                : mod10 == 1 ? one
+                : (mod10 >= 2 && mod10 <= 4) ? few
+                : many;
+            return n + " " + word;
+        }
+
+        /// <summary>«1,2 ГБ», «640 МБ»: так же, как в SCADRenderer.exe cleanup.</summary>
+        static string FormatBytes(long count)
+        {
+            double value = Math.Max(0, count);
+            string[] units = { "Б", "КБ", "МБ", "ГБ", "ТБ" };
+            int unit = 0;
+            while (value >= 1024 && unit < units.Length - 1)
+            {
+                value /= 1024;
+                unit++;
+            }
+            int digits = (unit == 0 || value >= 100) ? 0 : 1;
+            return value.ToString("F" + digits, System.Globalization.CultureInfo.GetCultureInfo("ru-RU")) + " " + units[unit];
+        }
+
+        ToolStripMenuItem BuildFoldersMenu()
+        {
+            List<string> roots = UiSettings.WatchRoots(appRoot);
+            var folders = new ToolStripMenuItem("Папки наблюдения (" + roots.Count + ")");
+            foreach (string root in roots)
+            {
+                string folder = root;
+                var item = new ToolStripMenuItem(Plain(folder));
+                var open = new ToolStripMenuItem("Открыть");
+                open.Click += delegate { OpenFolder(folder); };
+                item.DropDownItems.Add(open);
+                var remove = new ToolStripMenuItem("Убрать из наблюдения");
+                remove.Enabled = roots.Count > 1;   // последнюю папку убрать нельзя
+                remove.Click += delegate { RemoveWatchFolder(folder); };
+                item.DropDownItems.Add(remove);
+                folders.DropDownItems.Add(item);
+            }
+            folders.DropDownItems.Add(new ToolStripSeparator());
+            var add = new ToolStripMenuItem("Добавить папку…");
+            add.Click += delegate { AddWatchFolder(); };
+            folders.DropDownItems.Add(add);
+            return folders;
+        }
+
+        void AddWatchFolder()
+        {
+            string folder;
+            using (var dialog = new FolderBrowserDialog())
+            {
+                dialog.Description = "Папка, в которой появляются .scad-файлы";
+                dialog.ShowNewFolderButton = false;
+                if (dialog.ShowDialog() != DialogResult.OK) return;
+                folder = dialog.SelectedPath;
+            }
+            // Проверку (не диск целиком, не домашняя папка) делает SCADRenderer.exe: правила в одном месте.
+            RunBackend("roots add " + Quote(folder), delegate(int code, string output, string error)
+            {
+                if (code == 0) PostBalloon("Папка добавлена: " + folder, ToolTipIcon.Info);
+                else PostBalloon(FirstLine(error, "Эту папку нельзя добавить"), ToolTipIcon.Error);
+            });
+        }
+
+        void RemoveWatchFolder(string folder)
+        {
+            RunBackend("roots remove " + Quote(folder), delegate(int code, string output, string error)
+            {
+                if (code == 0) PostBalloon("Папка больше не наблюдается: " + folder, ToolTipIcon.Info);
+                else PostBalloon(FirstLine(error, "Эту папку нельзя убрать"), ToolTipIcon.Error);
+            });
+        }
+
+        ToolStripMenuItem BuildCleanupMenu()
+        {
+            var data = UiSettings.Read(appRoot);
+            int keep = UiSettings.Int(data, "cleanup_keep_versions", 0);
+            int days = UiSettings.Int(data, "cleanup_max_age_days", 0);
+            bool keepStl = UiSettings.Bool(data, "cleanup_keep_stl", false);
+            bool auto = UiSettings.Bool(data, "cleanup_auto", false);
+            var usage = ReadJson(Path.Combine(stateDir, "library", "usage.json"));
+
+            var cleanup = new ToolStripMenuItem("Очистка рендеров");
+            string used = usage.ContainsKey("total_bytes")
+                ? "Занято рендерами: " + FormatBytes(Number(usage, "total_bytes")) + " в " + Plural(Number(usage, "folders"), "папке", "папках", "папках")
+                : "Занято рендерами: пока не посчитано";
+            cleanup.DropDownItems.Add(new ToolStripMenuItem(used) { Enabled = false });
+            bool active = keep > 0 || days > 0;
+            if (!active)
+            {
+                cleanup.DropDownItems.Add(new ToolStripMenuItem("Очистка выключена") { Enabled = false });
+            }
+            else
+            {
+                var parts = new List<string>();
+                if (keep > 0) parts.Add("хранить " + Plural(keep, "версию", "версии", "версий"));
+                if (days > 0) parts.Add("убирать старше " + Plural(days, "дня", "дней", "дней"));
+                cleanup.DropDownItems.Add(new ToolStripMenuItem(string.Join(", ", parts.ToArray()) + (auto ? " · автоматически" : " · вручную")) { Enabled = false });
+                if (usage.ContainsKey("reclaimable_bytes"))
+                    cleanup.DropDownItems.Add(new ToolStripMenuItem("Можно освободить: " + FormatBytes(Number(usage, "reclaimable_bytes"))
+                        + " (" + Plural(Number(usage, "reclaimable_folders"), "версия", "версии", "версий") + ")") { Enabled = false });
+            }
+            cleanup.DropDownItems.Add(new ToolStripSeparator());
+
+            cleanup.DropDownItems.Add(BuildCountChoices("Хранить последних версий", "cleanup_keep_versions", keep, KeepVersionChoices,
+                "Все версии", "{0}"));
+            cleanup.DropDownItems.Add(BuildCountChoices("Убирать рендеры старше", "cleanup_max_age_days", days, MaxAgeChoices,
+                "Не убирать по возрасту", "{0} дн."));
+
+            var stl = new ToolStripMenuItem("Оставлять STL (убирать только превью)");
+            stl.CheckOnClick = true;
+            stl.Checked = keepStl;
+            stl.Click += delegate { SetCleanupSetting("cleanup_keep_stl", stl.Checked); };
+            cleanup.DropDownItems.Add(stl);
+
+            var autoItem = new ToolStripMenuItem("Чистить автоматически в фоне");
+            autoItem.CheckOnClick = true;
+            autoItem.Checked = auto;
+            autoItem.Click += delegate
+            {
+                if (autoItem.Checked && MessageBox.Show(
+                        "Рендеры старых версий будут удаляться в фоне по выбранным правилам. Исходники .scad, самые новые версии моделей и всё, что менялось за последние сутки, не затрагиваются.\n\nВключить автоматическую очистку?",
+                        "Очистка рендеров", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                {
+                    autoItem.Checked = false;
+                    return;
+                }
+                SetCleanupSetting("cleanup_auto", autoItem.Checked);
+            };
+            cleanup.DropDownItems.Add(autoItem);
+
+            cleanup.DropDownItems.Add(new ToolStripSeparator());
+            var now = new ToolStripMenuItem("Очистить сейчас…");
+            now.Click += delegate { CleanNow(); };
+            cleanup.DropDownItems.Add(now);
+            return cleanup;
+        }
+
+        /// <summary>Варианты числа (0 — «выкл.»); значение, заданное из командной строки, тоже показывается отмеченным.</summary>
+        ToolStripMenuItem BuildCountChoices(string title, string key, int current, int[] choices, string zeroText, string format)
+        {
+            var list = new List<int>(choices);
+            if (!list.Contains(current)) list.Add(current);
+            list.Sort();
+            var menuItem = new ToolStripMenuItem(title);
+            foreach (int choice in list)
+            {
+                int value = choice;
+                var item = new ToolStripMenuItem(value == 0 ? zeroText : string.Format(format, value));
+                item.Checked = value == current;
+                item.Click += delegate { SetCleanupSetting(key, value); };
+                menuItem.DropDownItems.Add(item);
+            }
+            return menuItem;
+        }
+
+        /// <summary>Сохраняет настройку очистки и обновляет числа в меню (cleanup --usage пересчитывает usage.json).</summary>
+        void SetCleanupSetting(string key, object value)
+        {
+            UiSettings.Set(appRoot, key, value);
+            RunBackend("cleanup --usage", null);
+        }
+
+        void CleanNow()
+        {
+            var data = UiSettings.Read(appRoot);
+            bool keepStl = UiSettings.Bool(data, "cleanup_keep_stl", false);
+            if (UiSettings.Int(data, "cleanup_keep_versions", 0) <= 0 && UiSettings.Int(data, "cleanup_max_age_days", 0) <= 0)
+            {
+                MessageBox.Show("Очистка выключена. Выберите, сколько версий хранить или какие рендеры считать старыми, и повторите.",
+                    "Очистка рендеров", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            var usage = ReadJson(Path.Combine(stateDir, "library", "usage.json"));
+            long bytes = Number(usage, "reclaimable_bytes");
+            long versions = Number(usage, "reclaimable_folders");
+            string estimate = bytes > 0
+                ? "По последней проверке освободится около " + FormatBytes(bytes) + " (" + Plural(versions, "версия", "версии", "версий") + ")."
+                : "По последней проверке удалять нечего.";
+            string what = keepStl ? "превью (PNG) и галереи старых версий" : "превью, галереи и STL старых версий";
+            if (MessageBox.Show(estimate + "\n\nУдаляются " + what + ". Исходники .scad и самые новые версии моделей не затрагиваются.\n\nОчистить сейчас?",
+                    "Очистка рендеров", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                return;
+            RunBackend("cleanup --apply --json", delegate(int code, string output, string error)
+            {
+                if (code != 0 && code != 1)
+                {
+                    PostBalloon(FirstLine(error, "Очистка не выполнена"), ToolTipIcon.Error);
+                    return;
+                }
+                long freed = 0, folders = 0, failed = 0;
+                try
+                {
+                    var serializer = new JavaScriptSerializer();
+                    serializer.MaxJsonLength = int.MaxValue;
+                    var result = serializer.Deserialize<Dictionary<string, object>>(output);
+                    object applied;
+                    var map = result.TryGetValue("applied", out applied) ? applied as Dictionary<string, object> : null;
+                    if (map != null)
+                    {
+                        freed = Number(map, "freed_bytes");
+                        folders = Number(map, "folders");
+                        failed = Number(map, "failed");
+                    }
+                }
+                catch { }
+                string text = folders > 0
+                    ? "Освобождено " + FormatBytes(freed) + ": " + Plural(folders, "версия", "версии", "версий")
+                    : "Удалять было нечего";
+                if (failed > 0) text += ". Не удалось удалить: " + failed;
+                PostBalloon(text, failed > 0 ? ToolTipIcon.Warning : ToolTipIcon.Info);
+            });
+        }
+
+        ToolStripMenuItem BuildThemeMenu()
+        {
+            var data = UiSettings.Read(appRoot);
+            string mode = UiSettings.Text(data, "theme_mode", "auto");
+            var themeMenu = new ToolStripMenuItem("Тема списка");
+            AddThemeChoice(themeMenu, "Как в Windows", "auto", mode != "light" && mode != "dark");
+            AddThemeChoice(themeMenu, "Светлая", "light", mode == "light");
+            AddThemeChoice(themeMenu, "Тёмная", "dark", mode == "dark");
+            themeMenu.DropDownItems.Add(new ToolStripSeparator());
+            var accent = new ToolStripMenuItem("Акцентный цвет Windows");
+            accent.CheckOnClick = true;
+            accent.Checked = UiSettings.Bool(data, "theme_accent_system", false);
+            accent.Click += delegate { UiSettings.Set(appRoot, "theme_accent_system", accent.Checked); };
+            themeMenu.DropDownItems.Add(accent);
+            return themeMenu;
+        }
+
+        void AddThemeChoice(ToolStripMenuItem themeMenu, string title, string mode, bool selected)
+        {
+            var item = new ToolStripMenuItem(title);
+            item.Checked = selected;
+            item.Click += delegate { UiSettings.Set(appRoot, "theme_mode", mode); };
+            themeMenu.DropDownItems.Add(item);
         }
 
         void OpenChangelog()

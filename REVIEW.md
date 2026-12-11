@@ -28,7 +28,7 @@ python -m unittest discover -s ..\scad-drop\tests
 powershell -NoProfile -ExecutionPolicy Bypass -File ..\scad-drop\tests\run-inline-editor-tests.ps1
 ```
 
-Ожидаемый результат: `16 core + 4 scad-drop + 17 harness = 37 passed`.
+Ожидаемый результат: `26 core + 4 scad-drop + 17 harness = 47 passed`.
 
 ## Архитектурные замечания
 

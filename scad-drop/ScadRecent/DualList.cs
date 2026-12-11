@@ -1114,6 +1114,15 @@ namespace ScadRecent
         /// <summary>Текст ошибки для строки; null — ошибки нет.</summary>
         public Func<string, string> ErrorFor;
 
+        /// <summary>Бейдж версий строки («v7 · ещё 6»); null — у модели одна версия.</summary>
+        public Func<string, string> BadgeFor;
+
+        /// <summary>Клик по бейджу (или клавиша V): страница со всеми версиями модели.</summary>
+        public Action<string> BadgeClick;
+
+        /// <summary>Разовая подсказка под списком; пустая строка — без неё.</summary>
+        public string HintText = "";
+
 
         /// <summary>Клик по файлу; второй аргумент — true для левой колонки.</summary>
         public Action<string, bool> Open;
@@ -1182,7 +1191,6 @@ namespace ScadRecent
         readonly SolidBrush numSelectedBrush;
         readonly SolidBrush numNormalBrush;
         readonly SolidBrush headerBrush;
-        readonly SolidBrush headerHoverBrush;
         readonly Pen headerLinePen;
         readonly SolidBrush columnSepBrush;
         readonly Pen windowBorderPen;
@@ -1202,12 +1210,9 @@ namespace ScadRecent
         Timer selectionAnimTimer;
         const int SelGap = 6;
         const int SelMargin = 20;
-        const float SwipeStage1 = 0.40f;
-        const float SwipeStage2 = 0.80f;
         static readonly Color SwipeRenameColor = Color.FromArgb(124, 58, 237);
         int hoverIndex = -1;
         int hoverCheckbox = -1;
-        int headerHover = -1;
         string lastErrorPath;
         int tracedHover = -1;
         int pressIndex = -1;
@@ -1231,7 +1236,6 @@ namespace ScadRecent
         DragZoneOverlay dragZoneOverlay;
         WindowBlurOverlay blurOverlay;
         Point dragZoneCenter;
-        readonly Rectangle[] dragZoneRects = new Rectangle[5];
         Rectangle dragSourceRowRect;
         int dragZoneHover = -1;
         DateTime lastTapTime = DateTime.MinValue;
@@ -1245,9 +1249,7 @@ namespace ScadRecent
         // Анимация перестроения: смещение каждой строки относительно её места.
         readonly float[] offsets = new float[40];
 
-        // Горизонтальный свайп двумя пальцами (WM_MOUSEHWHEEL).
-        public float SwipeScale = 1.0f;      // пикселей на единицу колеса (1:1)
-        public int SwipeThreshold = 80;      // порог действия, пикселей
+        // Горизонтальный свайп двумя пальцами (Raw Input, см. Touchpad.cs).
         int swipeIndex = -1;
         float swipeVelocity;
         DateTime swipeLastMove = DateTime.MinValue;
@@ -1255,21 +1257,15 @@ namespace ScadRecent
         float swipeOffset;
         Timer swipeIdle;
         Timer swipeBack;
-        Timer swipeHold;
         string swipeMessage;
         int swipeVisualStage = -1;
         int swipeFrameNo;
-        DateTime swipePopAt = DateTime.MinValue;
-        Timer swipePopTimer;
         string swipePendingPath;
-        bool swipePendingDelete;
-        bool swipePendingRename;
         string pendingDeletePath;
         DateTime pendingDeleteStarted;
         float pendingDeleteProgress;
         bool pendingDeleteFull;
         Timer pendingDeleteTimer;
-        Rectangle pendingUndoRect;
         Bitmap pendingRestoreUnderlay;
         DateTime pendingRestoreStarted = DateTime.MinValue;
         Timer pendingRestoreTimer;
@@ -1295,10 +1291,10 @@ namespace ScadRecent
         DateTime editCancelLastMove;
         bool editCancelConsumed;
         bool editGestureEnded;
-        DateTime editCancelConsumedAt;
         DateTime editCancelUnlockAt;
         Timer animTimer;
         bool animating;
+        bool helpVisible;
 
         public DualListControl()
         {
@@ -1308,14 +1304,13 @@ namespace ScadRecent
             smallFont = new Font(font.FontFamily, Math.Max(6.5f, font.SizeInPoints - 2.5f), FontStyle.Regular);
             rowHoverBrush = new SolidBrush(Accent);
             rowSelectedBrush = new SolidBrush(Color.FromArgb(38, Accent.R, Accent.G, Accent.B));
-            rowAltBrush = new SolidBrush(Color.FromArgb(247, 247, 247));
+            rowAltBrush = new SolidBrush(Theme.RowAlt);
             numHoverBrush = new SolidBrush(Color.FromArgb(28, 255, 255, 255));
             numSelectedBrush = new SolidBrush(Color.FromArgb(42, Accent.R, Accent.G, Accent.B));
-            numNormalBrush = new SolidBrush(Color.FromArgb(238, 238, 238));
-            headerBrush = new SolidBrush(Color.FromArgb(232, 232, 232));
-            headerHoverBrush = new SolidBrush(Color.FromArgb(214, 220, 236));
-            headerLinePen = new Pen(Color.FromArgb(210, 210, 210));
-            columnSepBrush = new SolidBrush(Color.FromArgb(190, 190, 190));
+            numNormalBrush = new SolidBrush(Theme.NumCell);
+            headerBrush = new SolidBrush(Theme.Header);
+            headerLinePen = new Pen(Theme.HeaderLine);
+            columnSepBrush = new SolidBrush(Theme.Separator);
             windowBorderPen = new Pen(Color.FromArgb(255, Accent.R, Accent.G, Accent.B), 3);
             selectionBgBrush = new SolidBrush(Color.Transparent);
             selectionLinePen = new Pen(Accent, 2);
@@ -1325,7 +1320,7 @@ namespace ScadRecent
             padHoldPoll.Interval = 20;
             padHoldPoll.Tick += PadHoldTick;
             padHoldPoll.Start();
-            BackColor = SystemColors.Menu;
+            BackColor = Theme.Surface;
             tip.InitialDelay = 400;
             tip.ReshowDelay = 100;
             editBox = new InlineRenameBox();
@@ -1348,11 +1343,46 @@ namespace ScadRecent
             using (Graphics g = CreateGraphics())
             {
                 int w = 200;
-                foreach (string f in LeftFiles) w = Math.Max(w, (int)g.MeasureString(Path.GetFileName(f), font).Width + NumWidth + TrashWidth + 20);
-                foreach (string f in RightFiles) w = Math.Max(w, (int)g.MeasureString(Path.GetFileName(f), font).Width + NumWidth + TrashWidth + 20);
+                foreach (string f in LeftFiles) w = Math.Max(w, (int)g.MeasureString(Path.GetFileName(f), font).Width + NumWidth + TrashWidth + 20 + BadgeWidth(f));
+                foreach (string f in RightFiles) w = Math.Max(w, (int)g.MeasureString(Path.GetFileName(f), font).Width + NumWidth + TrashWidth + 20 + BadgeWidth(f));
                 colW = Math.Min(460, Math.Max(260, w));
             }
-            Size = new Size(colW * 2 + Gap, headerH + RowCount * rowH);
+            Size = new Size(colW * 2 + Gap, headerH + RowCount * rowH + HintHeight);
+        }
+
+        /// <summary>Высота полосы с разовой подсказкой под строками (0 — подсказки нет).</summary>
+        int HintHeight
+        {
+            get { return string.IsNullOrEmpty(HintText) ? 0 : smallFont.Height + 12; }
+        }
+
+        int BadgeWidth(string path)
+        {
+            string text = BadgeFor != null ? BadgeFor(path) : null;
+            return string.IsNullOrEmpty(text) ? 0 : TextRenderer.MeasureText(text, smallFont).Width + 16;
+        }
+
+        /// <summary>Бейдж версий у правого края строки (левее значка ошибки); shift — сдвиг свайпа.</summary>
+        Rectangle BadgeBounds(Rectangle row, string text, bool hasError, int shift)
+        {
+            int w = TextRenderer.MeasureText(text, smallFont).Width + 10;
+            int right = row.Right - 6 - (hasError ? 22 : 0) + shift;
+            return new Rectangle(right - w, row.Top + (row.Height - 18) / 2, w, 18);
+        }
+
+        /// <summary>Курсор над бейджем версий строки idx; badgePath — файл этой строки.</summary>
+        bool OverBadge(Point p, int idx, out string badgePath)
+        {
+            badgePath = null;
+            if (idx < 0 || BadgeFor == null) return false;
+            string path = PathAt(idx);
+            string text = path != null ? BadgeFor(path) : null;
+            if (string.IsNullOrEmpty(text)) return false;
+            Rectangle row = new Rectangle(idx < RowCount ? 0 : colW + Gap, headerH + (idx % RowCount) * rowH, colW, rowH);
+            bool hasError = ErrorFor != null && !string.IsNullOrEmpty(ErrorFor(path));
+            if (!BadgeBounds(row, text, hasError, 0).Contains(p)) return false;
+            badgePath = path;
+            return true;
         }
 
         /// <summary>Заменяет списки с анимацией: строки съезжают, новые файлы въезжают сверху.</summary>
@@ -1363,7 +1393,6 @@ namespace ScadRecent
             swipeIndex = -1;
             if (swipeIdle != null) swipeIdle.Stop();
             if (swipeBack != null) swipeBack.Stop();
-            if (swipeHold != null) swipeHold.Stop();
             if (swipeInertia != null) swipeInertia.Stop();
             swipeMessage = null;
             swipePendingPath = null;
@@ -1431,9 +1460,6 @@ namespace ScadRecent
 
         // --- Свайп двумя пальцами ---
 
-        /// <summary>Сдвигает строку под курсором за пальцами; за порогом — удаление (влево) или копирование (вправо).</summary>
-        public void ApplyHorizontalWheel(int delta) { ApplySwipeDelta(delta); }
-
         void SwipeIdleTick(object sender, EventArgs e)
         {
             if (swipeIdle != null) swipeIdle.Stop();
@@ -1473,7 +1499,6 @@ namespace ScadRecent
                 return;
             }
             if (swipeIdle != null) swipeIdle.Stop();
-            if (swipeHold != null) swipeHold.Stop();
             if (swipeIndex < 0) return;
             FinishSwipe();
         }
@@ -1578,7 +1603,6 @@ namespace ScadRecent
             if (swipeIndex < 0) return;
             string path = PathAt(swipeIndex);
             if (swipeIdle != null) swipeIdle.Stop();
-            if (swipeHold != null) swipeHold.Stop();
             if (swipeInertia != null) swipeInertia.Stop();
             if (swipeBack != null) swipeBack.Stop();
             swipeOffset = 0;
@@ -1594,7 +1618,6 @@ namespace ScadRecent
             if (swipeIndex < 0) return;
             string path = PathAt(swipeIndex);
             if (swipeIdle != null) swipeIdle.Stop();
-            if (swipeHold != null) swipeHold.Stop();
             if (swipeInertia != null) swipeInertia.Stop();
             if (swipeBack != null) swipeBack.Stop();
             swipeOffset = 0;
@@ -1700,16 +1723,6 @@ namespace ScadRecent
             if (pendingRestoreUnderlay != null) { pendingRestoreUnderlay.Dispose(); pendingRestoreUnderlay = null; }
         }
 
-        void CancelPendingDelete()
-        {
-            if (pendingDeleteTimer != null) pendingDeleteTimer.Stop();
-            pendingDeletePath = null;
-            pendingDeleteProgress = 0;
-            pendingDeleteFull = false;
-            DisposePendingRestore();
-            Invalidate();
-        }
-
         void CommitPendingDelete()
         {
             if (pendingDeleteTimer != null) pendingDeleteTimer.Stop();
@@ -1753,7 +1766,6 @@ namespace ScadRecent
             Rectangle undo = new Rectangle(baseTextX, r.Top, Math.Max(80, r.Right - timerW - baseTextX - 12), r.Height);
             if (newAlpha > 0)
                 DrawAlphaText(g, "Отменить удаление", headerFont, undo, newAlpha, StringAlignment.Center);
-            pendingUndoRect = r;
 
             int sec = Math.Max(0, (int)Math.Ceiling(5.0 - pendingDeleteProgress * 5.0));
             Rectangle timer = new Rectangle(r.Right - timerW - 8, r.Top, timerW, r.Height);
@@ -1807,17 +1819,6 @@ namespace ScadRecent
                 swipeVisualStage = -1;
                 swipeBack.Stop();
             }
-            Invalidate();
-        }
-
-        void ResetSwipe()
-        {
-            if (swipeHold != null) swipeHold.Stop();
-            swipeOffset = 0;
-            swipeIndex = -1;
-            swipeVisualStage = -1;
-            if (swipeIdle != null) swipeIdle.Stop();
-            if (swipeBack != null) swipeBack.Stop();
             Invalidate();
         }
 
@@ -1880,6 +1881,223 @@ namespace ScadRecent
             }
             Invalidate();
         }
+
+        // --- Клавиатура ---
+
+        /// <summary>Индекс строки колонки (0 — SCAD, 1 — STL) по визуальному номеру v (0 — верх, RowCount-1 — самый новый файл).</summary>
+        int RowIndex(int column, int v)
+        {
+            return column * RowCount + v;
+        }
+
+        /// <summary>Ближайшая к v строка колонки с файлом (при равенстве — новее); -1, если колонка пуста.</summary>
+        int NearestFilledRow(int column, int v)
+        {
+            for (int d = 0; d < RowCount; d++)
+            {
+                int below = v + d, above = v - d;
+                if (below >= 0 && below < RowCount && PathAt(RowIndex(column, below)) != null) return RowIndex(column, below);
+                if (above >= 0 && above < RowCount && PathAt(RowIndex(column, above)) != null) return RowIndex(column, above);
+            }
+            return -1;
+        }
+
+        string CurrentPath()
+        {
+            return hoverIndex >= 0 ? PathAt(hoverIndex) : null;
+        }
+
+        /// <summary>Текущая строка — та же, что подсвечивает мышь: превью и действия работают одинаково.</summary>
+        void SetCurrent(int idx)
+        {
+            if (idx == hoverIndex) return;
+            CancelSwipeOnLeave();
+            hoverIndex = idx;
+            hoverCheckbox = -1;
+            Invalidate();
+            if (Hover != null) Hover(PathAt(idx));
+        }
+
+        void MoveCurrent(int dRow, int dColumn)
+        {
+            if (CurrentPath() == null)
+            {
+                int first = NearestFilledRow(0, RowCount - 1);
+                if (first < 0) first = NearestFilledRow(1, RowCount - 1);
+                if (first >= 0) SetCurrent(first);
+                return;
+            }
+            int column = hoverIndex / RowCount;
+            int v = hoverIndex % RowCount;
+            int target = -1;
+            if (dColumn != 0)
+            {
+                int other = column + dColumn;
+                if (other < 0 || other > 1) return;
+                target = NearestFilledRow(other, v);
+            }
+            else
+            {
+                for (int n = v + dRow; n >= 0 && n < RowCount; n += dRow)
+                {
+                    if (PathAt(RowIndex(column, n)) == null) continue;
+                    target = RowIndex(column, n);
+                    break;
+                }
+            }
+            if (target >= 0) SetCurrent(target);
+        }
+
+        void JumpCurrent(bool top)
+        {
+            int column = hoverIndex >= RowCount ? 1 : 0;
+            int target = -1;
+            if (top)
+            {
+                for (int n = 0; n < RowCount && target < 0; n++)
+                    if (PathAt(RowIndex(column, n)) != null) target = RowIndex(column, n);
+            }
+            else target = NearestFilledRow(column, RowCount - 1);
+            if (target >= 0) SetCurrent(target);
+        }
+
+        /// <summary>
+        /// Клавиши списка. false — клавишу получит форма (или поле переименования):
+        /// пока имя редактируется, список ничего не перехватывает.
+        /// </summary>
+        public bool HandleKey(Keys keyData)
+        {
+            if (editPath != null || (editBox != null && editBox.Visible)) return false;
+            if ((keyData & Keys.Alt) != 0) return false;
+            Keys key = keyData & Keys.KeyCode;
+            bool ctrl = (keyData & Keys.Control) != 0;
+
+            if (helpVisible)
+            {
+                helpVisible = false;
+                Invalidate();
+                return true;
+            }
+            if (key == Keys.F1) { helpVisible = true; Invalidate(); return true; }
+            if (ctrl)
+            {
+                if (key == Keys.Z) { if (pendingDeletePath != null) StartPendingRestore(); return true; }
+                if (key == Keys.C)
+                {
+                    string copyPath = CurrentPath();
+                    if (copyPath != null && Copy != null) Copy(copyPath);
+                    return true;
+                }
+                return false;
+            }
+
+            string path = CurrentPath();
+            switch (key)
+            {
+                case Keys.Up: MoveCurrent(-1, 0); return true;
+                case Keys.Down: MoveCurrent(1, 0); return true;
+                case Keys.Left: MoveCurrent(0, -1); return true;
+                case Keys.Right: MoveCurrent(0, 1); return true;
+                case Keys.Home: JumpCurrent(true); return true;
+                case Keys.End: JumpCurrent(false); return true;
+                case Keys.Return:
+                    if (Selected.Count > 0) { if (OpenSelected != null) OpenSelected(); }
+                    else if (path != null && Open != null) Open(path, hoverIndex < RowCount);
+                    return true;
+                case Keys.Space:
+                    if (path != null) ToggleSelection(path);
+                    return true;
+                case Keys.Delete:
+                    if (pendingRestoreStarted != DateTime.MinValue) return true;
+                    if (Selected.Count > 0)
+                    {
+                        if (DeleteSelected != null) DeleteSelected();
+                        ExitSelectionMode();
+                    }
+                    else if (path != null) StartPendingDelete(path);
+                    return true;
+                case Keys.F2:
+                    if (path != null) StartInlineRename(path);
+                    return true;
+                case Keys.V:
+                    if (path != null && BadgeClick != null && BadgeFor != null && !string.IsNullOrEmpty(BadgeFor(path))) BadgeClick(path);
+                    return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Esc: сначала закрыть справку, отменить переименование или удаление (5 секунд на отмену);
+        /// true — что-то из этого было, окно закрывать не нужно.
+        /// </summary>
+        public bool DismissTransient()
+        {
+            if (helpVisible) { helpVisible = false; Invalidate(); return true; }
+            if (editPath != null) { CancelInlineRename(); return true; }
+            if (pendingDeletePath != null && pendingRestoreStarted == DateTime.MinValue) { StartPendingRestore(); return true; }
+            return false;
+        }
+
+        static readonly string[][] HelpKeys =
+        {
+            new string[] { "↑ ↓ ← →", "выбрать строку (Home / End — первая и последняя)" },
+            new string[] { "Enter", "открыть файл или все отмеченные" },
+            new string[] { "Пробел", "отметить файл галочкой" },
+            new string[] { "Delete", "удалить; 5 секунд на отмену (Esc, Ctrl+Z, клик)" },
+            new string[] { "F2", "переименовать на месте" },
+            new string[] { "V", "версии модели (если на строке есть бейдж)" },
+            new string[] { "Ctrl+C", "скопировать файл в буфер" }
+        };
+
+        static readonly string[][] HelpGestures =
+        {
+            new string[] { "Свайп ← / →", "удалить / переименовать (два пальца на тачпаде)" },
+            new string[] { "Удержание", "выбор нескольких файлов" },
+            new string[] { "Перетаскивание", "колесо: удалить, имя, терминал, папка, буфер" }
+        };
+
+        /// <summary>Справка F1: клавиши и жесты поверх списка; любая клавиша или клик закрывают её.</summary>
+        void DrawHelp(Graphics g)
+        {
+            Rectangle body = new Rectangle(0, headerH, Width, Height - headerH);
+            using (Brush shade = new SolidBrush(Color.FromArgb(244, Theme.Surface))) g.FillRectangle(shade, body);
+            int keyW = (int)(font.Height * 7.2f);
+            int line = font.Height + 3;
+            int x = 22;
+            int y = body.Top + 8;
+            string[][][] groups = { HelpKeys, HelpGestures };
+            string[] titles = { "Клавиши", "Жесты" };
+            for (int gi = 0; gi < groups.Length; gi++)
+            {
+                TextRenderer.DrawText(g, titles[gi], headerFont, new Rectangle(x, y, Width - x * 2, line), Accent,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+                y += line;
+                foreach (string[] row in groups[gi])
+                {
+                    TextRenderer.DrawText(g, row[0], headerFont, new Rectangle(x, y, keyW, line), Theme.Text,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                    TextRenderer.DrawText(g, row[1], font, new Rectangle(x + keyW, y, Width - x * 2 - keyW, line), Theme.Muted,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                    y += line;
+                }
+                y += 6;
+            }
+            TextRenderer.DrawText(g, "Esc — закрыть окно", smallFont, new Rectangle(x, body.Bottom - HintHeight - line - 4, Width - x * 2, line),
+                Theme.Muted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+        }
+
+        /// <summary>Полоса разовой подсказки под строками.</summary>
+        void DrawHint(Graphics g)
+        {
+            int h = HintHeight;
+            if (h <= 0) return;
+            Rectangle band = new Rectangle(0, Height - h, Width, h);
+            g.FillRectangle(headerBrush, band);
+            g.DrawLine(headerLinePen, 0, band.Top, Width, band.Top);
+            TextRenderer.DrawText(g, HintText, smallFont, new Rectangle(band.Left + 10, band.Top, band.Width - 20, band.Height),
+                Theme.Muted, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        }
+
         // --- Индексация строк ---
 
         /// <summary>Индекс строки под курсором: 0..RowCount-1 — левая колонка, далее правая; -1 — вне строк.</summary>
@@ -2169,7 +2387,6 @@ namespace ScadRecent
 
             int diameter = Math.Max(300, Math.Min(420, rowH * 9));
             dragZoneRect = new Rectangle(dragZoneCenter.X - diameter / 2, dragZoneCenter.Y - diameter / 2, diameter, diameter);
-            for (int i = 0; i < 5; i++) dragZoneRects[i] = dragZoneRect;
             dragZonePath = path;
             dragZoneHover = -1;
             dragZonesVisible = true;
@@ -2203,8 +2420,6 @@ namespace ScadRecent
             if (blurOverlay != null) { blurOverlay.SetAlpha(0); HideWindowBlur(false); }
             Invalidate();
         }
-
-        Rectangle DragZoneBounds(int index) { return dragZoneRects[index]; }
 
         int DragZoneAt(Point p)
         {
@@ -2255,29 +2470,6 @@ namespace ScadRecent
                     g.DrawRectangle(pen, x + s * .4f, y + s * .42f, s * .42f, s * .54f);
                 }
             }
-        }
-
-        void DrawDragZones(Graphics g)
-        {
-            SmoothingMode oldSmoothing = g.SmoothingMode;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            for (int i = 0; i < 5; i++)
-            {
-                Rectangle z = dragZoneRects[i];
-                bool hover = i == dragZoneHover;
-                Color fill = hover
-                    ? Color.FromArgb(255, Math.Max(0, Accent.R - 28), Math.Max(0, Accent.G - 28), Math.Max(0, Accent.B - 28))
-                    : Color.FromArgb(235, Accent.R, Accent.G, Accent.B);
-                using (Brush b = new SolidBrush(fill)) g.FillEllipse(b, z);
-                using (Pen p = new Pen(hover ? Color.White : Color.FromArgb(150, 255, 255, 255), hover ? 2f : 1.4f))
-                    g.DrawEllipse(p, z);
-                DrawDropIcon(g, i, z, Color.White);
-                string label = i == 0 ? "Удал." : i == 1 ? "Имя" : i == 2 ? "Терм." : i == 3 ? "Папка" : "Буфер";
-                Rectangle lr = new Rectangle(z.Left + 2, z.Bottom - 22, z.Width - 4, 18);
-                TextRenderer.DrawText(g, label, smallFont, lr, Color.White,
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
-            }
-            g.SmoothingMode = oldSmoothing;
         }
 
         void PerformDragZone(int zone, string path)
@@ -2359,7 +2551,7 @@ namespace ScadRecent
         {
             long paintStart = Stopwatch.GetTimestamp();
             Graphics g = e.Graphics;
-            g.Clear(SystemColors.Menu);
+            g.Clear(Theme.Surface);
 
             DrawHeader(g, 0, LeftHeader, 0, colW);
             DrawHeader(g, colW + Gap, RightHeader, 1, colW);
@@ -2368,10 +2560,12 @@ namespace ScadRecent
 
             // Строки рисуем с обрезкой по телу списка: въезжающие сверху не залезают на заголовок.
             GraphicsState state = g.Save();
-            g.SetClip(new Rectangle(0, headerH, Width, Height - headerH));
+            g.SetClip(new Rectangle(0, headerH, Width, Height - headerH - HintHeight));
             DrawRows(g, 0, LeftFiles, 0);
             DrawRows(g, colW + Gap, RightFiles, RowCount);
             g.Restore(state);
+            DrawHint(g);
+            if (helpVisible) DrawHelp(g);
             if (Trace != null && hoverIndex >= 0 && hoverIndex != tracedHover)
             {
                 tracedHover = hoverIndex;
@@ -2395,7 +2589,7 @@ namespace ScadRecent
             // Тонкий разделитель ровно по стыку колонок; в шапке он скрыт,
             // пока поверх неё выехала панель выделения.
             if (selectionAnim <= 0.001f) g.FillRectangle(columnSepBrush, colW, 0, 2, headerH);
-            g.FillRectangle(columnSepBrush, colW, headerH, 2, Math.Max(0, Height - headerH));
+            g.FillRectangle(columnSepBrush, colW, headerH, 2, Math.Max(0, Height - headerH - HintHeight));
 
             paintFrames++;
             paintMsTotal += (Stopwatch.GetTimestamp() - paintStart) * 1000 / Stopwatch.Frequency;
@@ -2410,13 +2604,12 @@ namespace ScadRecent
             }
         }
 
-        /// <summary>Начало удержания корзины: 0.5 с с полосой прогресса.</summary>
+        /// <summary>Заголовок колонки.</summary>
         void DrawHeader(Graphics g, int x, string header, int headerIndex, int width)
         {
             Rectangle headerRect = new Rectangle(x, 0, width, headerH);
-            bool headHover = headerHover == headerIndex;
-            g.FillRectangle(headHover ? headerHoverBrush : headerBrush, headerRect);
-            TextRenderer.DrawText(g, header, headerFont, new Rectangle(x, 0, width, headerH), SystemColors.MenuText,
+            g.FillRectangle(headerBrush, headerRect);
+            TextRenderer.DrawText(g, header, headerFont, new Rectangle(x, 0, width, headerH), Theme.Text,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
             g.DrawLine(headerLinePen, x, headerH - 1, x + width, headerH - 1);
         }
@@ -2460,8 +2653,8 @@ namespace ScadRecent
                 else if (selected) g.FillRectangle(rowSelectedBrush, r);
                 else if (i % 2 == 1) g.FillRectangle(rowAltBrush, r);
 
-                Color rowText = hover ? Color.White : SystemColors.MenuText;
-                Color rowMuted = hover ? Color.White : SystemColors.GrayText;
+                Color rowText = hover ? Color.White : Theme.Text;
+                Color rowMuted = hover ? Color.White : Theme.Muted;
 
                 // Сдвиг строки за пальцами; в освободившейся полосе — крупная иконка действия.
                 int cs = (idx == swipeIndex) ? (int)Math.Round(swipeOffset) : 0;
@@ -2510,9 +2703,26 @@ namespace ScadRecent
                     Rectangle textRect = new Rectangle(x + NumWidth + 6 + cs, r.Top, colW - NumWidth - 10, rowH);
                     string error = ErrorFor != null ? ErrorFor(filePath) : null;
                     if (!string.IsNullOrEmpty(error)) textRect.Width -= 24;
+                    string versions = BadgeFor != null ? BadgeFor(filePath) : null;
+                    Rectangle badgeRect = Rectangle.Empty;
+                    if (!string.IsNullOrEmpty(versions))
+                    {
+                        badgeRect = BadgeBounds(r, versions, !string.IsNullOrEmpty(error), cs);
+                        textRect.Width = Math.Max(20, badgeRect.Left - 4 - textRect.Left);
+                    }
                     TextRenderer.DrawText(g, Path.GetFileName(filePath), font, textRect,
                         rowText,
                         TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+
+                    if (badgeRect.Width > 0)
+                    {
+                        g.SmoothingMode = SmoothingMode.AntiAlias;
+                        using (GraphicsPath pill = Rounded.Rect(badgeRect.Left, badgeRect.Top, badgeRect.Width, badgeRect.Height, 9))
+                        using (Brush pillFill = new SolidBrush(hover ? Color.FromArgb(70, 255, 255, 255) : Color.FromArgb(40, Accent.R, Accent.G, Accent.B)))
+                            g.FillPath(pillFill, pill);
+                        TextRenderer.DrawText(g, versions, smallFont, badgeRect, hover ? Color.White : Accent,
+                            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+                    }
 
                     if (!string.IsNullOrEmpty(error))
                     {
@@ -2619,7 +2829,6 @@ namespace ScadRecent
             StopEditCancelInertia();
             editCancelPull = 0;
             editCancelConsumed = !editGestureEnded;
-            editCancelConsumedAt = DateTime.Now;
             editCancelUnlockAt = DateTime.Now.AddMilliseconds(300);
             if (Trace != null) Trace("edit cancel complete consumed=" + editCancelConsumed);
             editCommitting = false;
@@ -2808,7 +3017,7 @@ namespace ScadRecent
 
         void ApplyEditAppearance(float p)
         {
-            Color rowBg = Color.FromArgb(246, 247, 249);
+            Color rowBg = Theme.EditRow;
             // Opening: the strip is already purple, only the text fades in.
             // Closing: hold the purple for the first half, then fade the strip.
             editFade = editClosing ? Math.Min(1f, p * 2f) : 1f;
@@ -2823,20 +3032,6 @@ namespace ScadRecent
                 (int)Math.Round(from.R + (to.R - from.R) * amount),
                 (int)Math.Round(from.G + (to.G - from.G) * amount),
                 (int)Math.Round(from.B + (to.B - from.B) * amount));
-        }
-
-        void EditBoxKeyDown(object sender, KeyEventArgs e)
-        {
-            if (e.KeyCode == Keys.Enter)
-            {
-                e.SuppressKeyPress = true;
-                CommitInlineRename();
-            }
-            else if (e.KeyCode == Keys.Escape)
-            {
-                e.SuppressKeyPress = true;
-                CancelInlineRename();
-            }
         }
 
         void CommitInlineRename()
@@ -2878,33 +3073,6 @@ namespace ScadRecent
             swipeVisualStage = swipeOffset < 0 ? 1 : 0;
         }
 
-        void PopSwipeIcon()
-        {
-            swipePopAt = DateTime.UtcNow;
-            if (swipePopTimer == null)
-            {
-                swipePopTimer = new Timer();
-                swipePopTimer.Interval = 15;
-                swipePopTimer.Tick += delegate
-                {
-                    if ((DateTime.UtcNow - swipePopAt).TotalMilliseconds > 240)
-                    {
-                        swipePopTimer.Stop();
-                        swipePopAt = DateTime.MinValue;
-                    }
-                    Invalidate();
-                };
-            }
-            if (!swipePopTimer.Enabled) swipePopTimer.Start();
-            Invalidate();
-        }
-        float SwipeIconScale()
-        {
-            if (swipePopAt == DateTime.MinValue) return 1f;
-            double t = (DateTime.UtcNow - swipePopAt).TotalMilliseconds / 220.0;
-            if (t >= 1.0) { swipePopAt = DateTime.MinValue; return 1f; }
-            return 1f + 0.22f * (float)Math.Sin(Math.PI * t);
-        }
         static void DrawTrashIcon(Graphics g, Rectangle area, Color color)
         {
             int size = Math.Min(area.Width, area.Height);
@@ -3307,6 +3475,9 @@ namespace ScadRecent
                 Invalidate();
             }
 
+            string overBadgePath;
+            Cursor = OverBadge(e.Location, idx, out overBadgePath) ? Cursors.Hand : Cursors.Default;
+
             // Подсветка строки и превью.
             if (idx != hoverIndex)
             {
@@ -3341,7 +3512,6 @@ namespace ScadRecent
             if (swipeOffset == 0) return;
 
             if (swipeIdle != null) swipeIdle.Stop();
-            if (swipeHold != null) swipeHold.Stop();
             if (swipeInertia != null) swipeInertia.Stop();
             swipeVelocity = 0;
             swipePendingPath = null;
@@ -3375,6 +3545,16 @@ namespace ScadRecent
             editCancelConsumed = false;
             editGestureEnded = false;
             if (Trace != null) Trace("mouse down button=" + e.Button + " x=" + e.X + " y=" + e.Y + " idx=" + HitTest(e.Location));
+            if (helpVisible)
+            {
+                // Первый клик только закрывает справку.
+                helpVisible = false;
+                Invalidate();
+                pressIndex = -1;
+                dragging = false;
+                copied = true;
+                return;
+            }
             if (editPath != null)
             {
                 // First click anywhere inside the window only leaves edit mode.
@@ -3425,6 +3605,15 @@ namespace ScadRecent
                     return;
                 }
                 if (Trace != null) Trace("down idx=" + idx + " hover=" + hoverIndex + " tapRow=" + lastTapRow + " dt=" + (DateTime.Now - lastTapTime).TotalMilliseconds.ToString("0"));
+
+                // Бейдж версий: страница со всеми версиями модели.
+                string badgePath;
+                if (BadgeClick != null && OverBadge(e.Location, idx, out badgePath))
+                {
+                    pressedCheckbox = true;
+                    BadgeClick(badgePath);
+                    return;
+                }
 
                 // Поле времени: переключить галочку выбора.
                 if (idx >= 0 && InNumCell(e.Location, idx) && PathAt(idx) != null)
@@ -3599,7 +3788,6 @@ namespace ScadRecent
                 if (swipeIdle != null) { swipeIdle.Stop(); swipeIdle.Dispose(); }
                 if (swipeInertia != null) { swipeInertia.Stop(); swipeInertia.Dispose(); }
                 if (swipeBack != null) { swipeBack.Stop(); swipeBack.Dispose(); }
-                if (swipePopTimer != null) { swipePopTimer.Stop(); swipePopTimer.Dispose(); }
                 if (rightDragPoll != null) { rightDragPoll.Stop(); rightDragPoll.Dispose(); }
                 if (padHoldPoll != null) { padHoldPoll.Stop(); padHoldPoll.Dispose(); }
                 if (rightCursorPoll != null) { rightCursorPoll.Stop(); rightCursorPoll.Dispose(); }
@@ -3612,7 +3800,7 @@ namespace ScadRecent
                 if (editBox != null) editBox.Dispose();
                 rowHoverBrush.Dispose(); rowSelectedBrush.Dispose(); rowAltBrush.Dispose();
                 numHoverBrush.Dispose(); numSelectedBrush.Dispose(); numNormalBrush.Dispose();
-                headerBrush.Dispose(); headerHoverBrush.Dispose(); headerLinePen.Dispose();
+                headerBrush.Dispose(); headerLinePen.Dispose();
                 columnSepBrush.Dispose(); windowBorderPen.Dispose();
                 selectionBgBrush.Dispose(); selectionLinePen.Dispose();
                 tip.Dispose();

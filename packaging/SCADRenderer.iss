@@ -47,7 +47,7 @@ Name: "desktopicon"; Description: "Создать ярлык на рабочем
 Source: "{#ReleaseDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autodesktop}\SCAD Render"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\tray\tray-launch.vbs"""; WorkingDir: "{app}\tray"; IconFilename: "{sys}\shell32.dll"; IconIndex: 3; Tasks: desktopicon
+Name: "{autodesktop}\SCAD Render"; Filename: "{app}\tray\ScadTray.exe"; WorkingDir: "{app}\tray"; IconFilename: "{sys}\shell32.dll"; IconIndex: 3; Tasks: desktopicon
 Name: "{group}\Удалить SCAD Renderer"; Filename: "{app}\unins000.exe"; IconFilename: "{app}\SCADRenderer.exe"; IconIndex: 0
 
 [Run]

@@ -11,6 +11,8 @@
 !/scad-variants/
 !/scad-drop/
 !/packaging/
+!/.github/
+!.github/**
 !/bucket/
 !bucket/**
 !packaging/**

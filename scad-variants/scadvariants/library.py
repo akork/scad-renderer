@@ -11,7 +11,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import msvcrt
 import os
 import shutil
 import subprocess
@@ -20,14 +19,15 @@ import time
 import uuid
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
+from . import cleanup, settings
 from .browser import open_in_isolated
-from .gallery_server import ensure_server, viewer_url
+from .families import family_id, split_name
+from .gallery_server import viewer_url
 from .paths import app_root
 from .render import find_openscad, supports_manifold
 
-DEFAULT_ROOT = Path.home() / "Downloads" / "Claude"
 STATE_DIR = app_root() / "scad-variants" / "state" / "library"
 INDEX_PATH = STATE_DIR / "index.json"
 LOG_PATH = STATE_DIR / "library.log"
@@ -59,17 +59,6 @@ def _atomic_json(path: Path, data: dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
-def _digest(path: Path) -> str:
-    h = hashlib.sha256()
-    try:
-        with path.open("rb") as handle:
-            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-                h.update(chunk)
-    except OSError:
-        return ""
-    return h.hexdigest()
-
-
 def _render_dir(root: Path, scad: Path) -> Path:
     return root / f"{scad.stem}_renders"
 
@@ -90,7 +79,7 @@ def _needs_render(scad: Path, render_dir: Path, manifest: dict[str, Any]) -> boo
     )
     if not source:
         return True
-    return str(source) != _digest(scad)
+    return str(source) != cleanup.sha256_file(scad)
 
 
 def _core_command(args: list[str]) -> list[str]:
@@ -200,53 +189,90 @@ def stl_preview(stl: Path) -> Path | None:
     return None
 
 
-def scan(root: Path) -> dict[str, Any]:
-    root = root.expanduser().resolve()
+def _as_roots(root: Path | str | Iterable[Path | str]) -> list[Path]:
+    """One folder or several, resolved, without duplicates (order kept)."""
+    items = [root] if isinstance(root, (str, Path)) else list(root)
+    roots: list[Path] = []
+    seen: set[str] = set()
+    for item in items:
+        resolved = Path(item).expanduser().resolve()
+        key = os.path.normcase(str(resolved))
+        if key not in seen:
+            seen.add(key)
+            roots.append(resolved)
+    return roots
+
+
+def _scan_root(root: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     scad: list[dict[str, Any]] = []
     stl: list[dict[str, Any]] = []
-    if root.is_dir():
-        for path in root.glob("*.scad"):
-            if not path.is_file():
-                continue
-            render_dir = _render_dir(root, path)
-            manifest = _manifest(render_dir)
-            contact = render_dir / "contact.png"
-            ready = contact.is_file() and not _needs_render(path, render_dir, manifest)
-            variants = manifest.get("variants") or []
-            scad.append(
-                {
-                    "path": str(path),
-                    "name": path.name,
-                    "mtime": path.stat().st_mtime,
-                    "render_dir": str(render_dir),
-                    "gallery": str(render_dir / "index.html"),
-                    "contact": str(contact) if contact.is_file() else "",
-                    "variants": len(variants),
-                    "status": "ready" if ready else "pending",
-                    "error": manifest.get("error") or "",
-                }
-            )
-        for path in root.glob("*.stl"):
-            if not path.is_file():
-                continue
-            if (root / f"{path.stem}.scad").is_file():
-                continue
-            preview = stl_preview(path)
-            stl.append(
-                {
-                    "path": str(path),
-                    "name": path.name,
-                    "mtime": path.stat().st_mtime,
-                    "size": path.stat().st_size,
-                    "preview": str(preview) if preview else "",
-                    "status": "ready" if preview else "pending",
-                }
-            )
+    if not root.is_dir():
+        return scad, stl
+    for path in root.glob("*.scad"):
+        if not path.is_file():
+            continue
+        render_dir = _render_dir(root, path)
+        manifest = _manifest(render_dir)
+        contact = render_dir / "contact.png"
+        ready = contact.is_file() and not _needs_render(path, render_dir, manifest)
+        variants = manifest.get("variants") or []
+        if ready:
+            status = "ready"
+        elif cleanup.is_cleaned(render_dir, path):
+            status = "cleaned"  # previews removed on purpose; render again only if the source changes
+        else:
+            status = "pending"
+        scad.append(
+            {
+                "path": str(path),
+                "name": path.name,
+                "root": str(root),
+                "mtime": path.stat().st_mtime,
+                "render_dir": str(render_dir),
+                "gallery": str(render_dir / "index.html"),
+                "contact": str(contact) if contact.is_file() else "",
+                "variants": len(variants),
+                "status": status,
+                "error": manifest.get("error") or "",
+                "family": family_id(path),
+                "version": split_name(path.stem)[1],
+            }
+        )
+    for path in root.glob("*.stl"):
+        if not path.is_file():
+            continue
+        if (root / f"{path.stem}.scad").is_file():
+            continue
+        preview = stl_preview(path)
+        stl.append(
+            {
+                "path": str(path),
+                "name": path.name,
+                "root": str(root),
+                "mtime": path.stat().st_mtime,
+                "size": path.stat().st_size,
+                "preview": str(preview) if preview else "",
+                "status": "ready" if preview else "pending",
+            }
+        )
+    return scad, stl
+
+
+def scan(root: Path | str | Iterable[Path | str]) -> dict[str, Any]:
+    """Scan one or several folders and publish the merged index."""
+    roots = _as_roots(root)
+    scad: list[dict[str, Any]] = []
+    stl: list[dict[str, Any]] = []
+    for folder in roots:
+        folder_scad, folder_stl = _scan_root(folder)
+        scad += folder_scad
+        stl += folder_stl
     scad.sort(key=lambda item: item["mtime"])
     stl.sort(key=lambda item: item["mtime"])
     data = {
         "version": 1,
-        "root": str(root),
+        "root": str(roots[0]) if roots else "",
+        "roots": [str(folder) for folder in roots],
         "updated": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "scad": scad,
         "stl": stl,
@@ -256,7 +282,7 @@ def scan(root: Path) -> dict[str, Any]:
     except (OSError, ValueError):
         previous = {}
     if (
-        previous.get("root") == data["root"]
+        previous.get("roots") == data["roots"]
         and previous.get("scad") == data["scad"]
         and previous.get("stl") == data["stl"]
     ):
@@ -267,6 +293,8 @@ def scan(root: Path) -> dict[str, Any]:
 
 
 def _lock() -> Any:
+    import msvcrt  # Windows-only; imported here so the module loads elsewhere
+
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     handle = LOCK_PATH.open("a+")
     try:
@@ -277,19 +305,30 @@ def _lock() -> Any:
         return None
 
 
-def watch(root: Path, once: bool = False) -> int:
+def watch(root: Path | str | Iterable[Path | str] | None = None, once: bool = False) -> int:
+    """Render new files and keep the index fresh.
+
+    Without ``root`` the folders come from the shared settings and are re-read
+    on every pass, so adding a folder in the tray needs no restart.
+    """
     setup_logging()
     lock = _lock()
     if lock is None:
         return 0
-    LOG.info("library watcher started: %s", root)
+    fixed = None if root is None else _as_roots(root)
+    logged: list[Path] | None = None
     failed: dict[str, tuple[tuple[int, int], int, float]] = {}
+    next_housekeeping = time.monotonic() + 30.0  # let the first renders finish first
     try:
         while True:
-            data = scan(root)
+            roots = fixed if fixed is not None else _as_roots(settings.watch_roots())
+            if roots != logged:
+                LOG.info("library watcher folders: %s", ", ".join(str(r) for r in roots))
+                logged = roots
+            data = scan(roots)
             for entry in data["scad"]:
                 scad_path = Path(entry["path"])
-                if entry["status"] == "ready":
+                if entry["status"] != "pending":  # "ready" or deliberately "cleaned"
                     failed.pop(str(scad_path), None)
                     continue
                 try:
@@ -302,8 +341,8 @@ def watch(root: Path, once: bool = False) -> int:
                     continue
                 attempts = previous[1] + 1 if previous and previous[0] == signature else 1
                 try:
-                    render_scad(root, scad_path)
-                    refreshed = scan(root)
+                    render_scad(Path(entry["root"]), scad_path)
+                    refreshed = scan(roots)
                     current = next(
                         (item for item in refreshed["scad"] if item["path"] == str(scad_path)),
                         None,
@@ -321,9 +360,17 @@ def watch(root: Path, once: bool = False) -> int:
                     failed.pop(str(scad_path), None)
             if once:
                 return 0
+            if time.monotonic() >= next_housekeeping:
+                next_housekeeping = time.monotonic() + cleanup.MAINTAIN_INTERVAL
+                try:
+                    cleanup.maintain(roots)
+                except Exception:
+                    LOG.exception("housekeeping failed")
             time.sleep(1.5)
     finally:
         try:
+            import msvcrt
+
             msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
         except OSError:
             pass
@@ -364,15 +411,11 @@ def view_stl(path: Path) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    root = DEFAULT_ROOT
-    once = False
-    if "--root" in args:
-        index = args.index("--root")
-        if index + 1 < len(args):
-            root = Path(args[index + 1])
-    if "--once" in args:
-        once = True
-    return watch(root, once=once)
+    roots: list[Path] = []
+    for index, value in enumerate(args[:-1]):
+        if value == "--root":
+            roots.append(Path(args[index + 1]))
+    return watch(roots or None, once="--once" in args)
 
 
 if __name__ == "__main__":

@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from . import stlinfo
+from .families import split_name
 from .slots import SLICER_LABELS, load_all_slots, slots_page_path, write_slots_page
 from .theme import ACCENT, ACCENT_DARK, ACCENT_SOFT
 
@@ -982,11 +984,6 @@ def _unique_variants(variants: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return unique
 
 
-def _image_exists(source_dir: Path, variant: dict[str, Any]) -> bool:
-    image = variant.get("image")
-    return bool(image) and (source_dir / image).is_file()
-
-
 def _variant_card(
     source_dir: Path,
     variant: dict[str, Any],
@@ -1101,6 +1098,13 @@ def _variant_card(
             f'{_ru(len(aliases), "комбинация", "комбинации", "комбинаций")} '
             f'с той же геометрией</span></div>'
         )
+    size_chips = stlinfo.chips(variant) if stl and (source_dir / str(stl)).is_file() else []
+    if size_chips:
+        notes.append(
+            '<div class="meta-row">'
+            + "".join(f'<span class="chip">{_e(chip)}</span>' for chip in size_chips)
+            + '</div>'
+        )
     if stamp:
         notes.append(f'<div class="stamp">обновлено {_e(_format_dt(stamp))}</div>')
     if variant.get("status") == "error":
@@ -1200,6 +1204,20 @@ def write_source_page(
     folder_path = source_dir.resolve()
     folder_abs = str(folder_path)
     folder_uri = folder_path.as_uri().rstrip("/") + "/"
+    versions_link = ""
+    try:
+        folder_token = (
+            base64.urlsafe_b64encode(str(source_abs.parent.resolve()).encode("utf-8"))
+            .decode("ascii")
+            .rstrip("=")
+        )
+        versions_link = (
+            f'<a class="btn" style="border-color:var(--accent);color:var(--accent)" '
+            f'href="/family?folder={folder_token}&amp;base={quote(split_name(source_abs.stem)[0], safe="")}" '
+            f'title="Все версии модели и сравнение">Версии</a>'
+        )
+    except (OSError, ValueError):
+        pass
     folder_actions = (
         f'<a id="slots-link" class="btn" style="border-color:var(--accent);color:var(--accent)" '
         f'href="{_e(slots_page_path().resolve().as_uri())}" target="_blank" '
@@ -1213,7 +1231,7 @@ def write_source_page(
 <div id="gallery-token" data-token="{_e(base64.urlsafe_b64encode(str(folder_path).encode('utf-8')).decode('ascii').rstrip('='))}" hidden></div>
 <div class="toolbar">
   <div class="crumbs">{_e(source_rel)}</div>
-  <div><button id="code-toggle" class="btn" style="border-color:#cbd5e1;color:#334155;background:#fff" onclick="toggleCode()">Код</button>{folder_actions}{contact_link}<button class="btn" style="border-color:#cbd5e1;color:#334155;background:#fff" onclick="location.reload()">Обновить</button></div>
+  <div><button id="code-toggle" class="btn" style="border-color:#cbd5e1;color:#334155;background:#fff" onclick="toggleCode()">Код</button>{folder_actions}{versions_link}{contact_link}<button class="btn" style="border-color:#cbd5e1;color:#334155;background:#fff" onclick="location.reload()">Обновить</button></div>
 </div>
 <header class="source-head">
   <h1>{_e(title)}</h1>
@@ -1239,132 +1257,3 @@ def write_source_page(
     _write(source_dir / "index.html", _page(f"{title} — варианты", body))
     _write_open_shortcut(source_dir)
 
-
-def _load_manifest(path: Path) -> dict[str, Any] | None:
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
-    return data if isinstance(data, dict) else None
-
-
-def _global_card(manifest_path: Path, output_root: Path, manifest: dict[str, Any]) -> str:
-    source_dir = manifest_path.parent
-    source = manifest.get("source") or {}
-    rel = str(source.get("rel", source_dir.name))
-    variants = _unique_variants(manifest.get("variants") or [])
-    status = manifest.get("status", "ok")
-    stem = Path(rel).stem
-    page = source_dir / "index.html"
-    page_href = _rel_link(page, output_root)
-
-    contact = source_dir / "contact.png"
-    thumb_path: Path | None = None
-    for variant in variants:
-        image = variant.get("image")
-        if image and (source_dir / image).is_file():
-            thumb_path = source_dir / image
-            break
-    if thumb_path is None and contact.is_file():
-        thumb_path = contact
-    if thumb_path is not None:
-        thumb = (
-            f'<a class="thumb" href="{page_href}"><img src="{_rel_link(thumb_path, output_root)}" '
-            f'alt="{_e(stem)}" loading="lazy"></a>'
-        )
-    else:
-        thumb = (
-            '<a class="thumb" href="' + page_href + '"><div style="height:240px;'
-            'display:grid;place-items:center;color:#94a3b8">нет изображения</div></a>'
-        )
-
-    switches = manifest.get("switches") or []
-    chip_bits = []
-    for sw in switches[:3]:
-        chip_bits.append(
-            f'<span class="chip"><b>{_e(sw.get("name"))}</b>: '
-            f'{_e(", ".join(map(str, sw.get("options", []))))}</span>'
-        )
-    if not chip_bits:
-        chip_bits.append('<span class="chip">без переключателей</span>')
-    updated = manifest.get("updated_at", "")
-    return f"""<article class="card">
-{thumb}
-<div class="body">
-<h3><a href="{page_href}">{_e(stem)}</a></h3>
-<div class="path">{_e(rel)}</div>
-<div class="meta-row">{_status_badge(status)}<span class="chip">{len(variants)} вар.</span>{''.join(chip_bits)}</div>
-<div class="stamp" style="color:#64748b;font-size:12px;margin-top:8px">обновлено {_e(_format_dt(updated))}</div>
-</div>
-</article>"""
-
-
-def write_global_index(output_root: Path) -> int:
-    manifests: list[tuple[Path, dict[str, Any]]] = []
-    if output_root.is_dir():
-        for path in sorted(output_root.rglob("manifest.json")):
-            if "node_modules" in path.parts:
-                continue
-            manifest = _load_manifest(path)
-            if not manifest:
-                continue
-            source = manifest.get("source") or {}
-            source_abs = Path(str(source.get("abs", "")))
-            if source_abs and not source_abs.exists():
-                continue
-            manifests.append((path, manifest))
-
-    groups: dict[str, list[tuple[Path, dict[str, Any]]]] = {}
-    for path, manifest in manifests:
-        rel = str((manifest.get("source") or {}).get("rel", ""))
-        parts = rel.replace("\\", "/").split("/")
-        project = parts[0] if len(parts) > 1 else "Корень"
-        groups.setdefault(project, []).append((path, manifest))
-
-    total_variants = sum(
-        len(_unique_variants(m.get("variants") or [])) for _, m in manifests
-    )
-    total_stl = sum(
-        len(
-            {
-                str(variant["stl"])
-                for variant in _unique_variants(manifest.get("variants") or [])
-                if variant.get("stl")
-                and (path.parent / str(variant["stl"])).is_file()
-            }
-        )
-        for path, manifest in manifests
-    )
-    generated = datetime.now().astimezone().isoformat(timespec="seconds")
-    sections = []
-    for project in sorted(groups):
-        items = groups[project]
-        cards = "".join(_global_card(p, output_root, m) for p, m in items)
-        sections.append(
-            f'<section class="project"><h2>{_e(project)}'
-            f'<span>{_ru(len(items), "файл", "файла", "файлов")}</span></h2>'
-            f'<div class="grid">{cards}</div></section>'
-        )
-    if not sections:
-        sections.append(
-            '<div class="empty" style="margin-top:28px">Пока нет отрендеренных '
-            'SCAD-файлов. Положите .scad в отслеживаемую папку.</div>'
-        )
-
-    body = f"""
-<header class="hero">
-  <div>
-    <h1>Варианты OpenSCAD</h1>
-    <p>Автоматические превью строковых переключателей и STL для печатаемых
-    вариантов. Числовые параметры не размножаются; перерендериваются только
-    варианты, у которых изменился код.</p>
-    <div style="margin-top:16px"><button class="btn" onclick="location.reload()">Обновить страницу</button></div>
-  </div>
-  <div class="meta">{_ru(len(manifests), "файл", "файла", "файлов")} · {_ru(total_variants, "вариант", "варианта", "вариантов")} · {total_stl} STL<br>{_e(_format_dt(generated))}</div>
-</header>
-{''.join(sections)}
-<div class="footer">Папка результатов: {_e(output_root.name)}. Страница обновляется
-после каждого цикла рендера.</div>
-"""
-    _write(output_root / "index.html", _page("Варианты OpenSCAD", body))
-    return len(manifests)

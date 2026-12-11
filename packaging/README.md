@@ -6,6 +6,15 @@
 powershell -ExecutionPolicy Bypass -File .\packaging\build-release.ps1
 ```
 
+The C# executables (`ScadRecent.exe`, `ScadTray.exe`) are compiled by
+`build-csharp.ps1`, which `build-release.ps1` calls; the CI workflow
+(`.github/workflows/ci.yml`) calls the same script, so the compiler flags live in
+one place:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\packaging\build-csharp.ps1 -OutDir .\out
+```
+
 ## Build installer
 
 Requires Inno Setup 6:
@@ -48,11 +57,9 @@ release\SCADRenderer-<VERSION>-win64\
   SCADRenderer.exe
   _internal\
   tray\
-    scad-tray.ps1
-    tray-host.ps1
-    tray-launch.vbs
-    start-scad-tray.vbs
-    vendor\marked.min.js
+    ScadTray.exe
+    ScadRecent.exe
+    icons\
   install.ps1
   VERSION
   BUILD

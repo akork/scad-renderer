@@ -48,6 +48,11 @@ def _queue(title: str, body: str, *, error: bool = False) -> bool:
         return False
 
 
+def queue_balloon(title: str, body: str, *, error: bool = False) -> bool:
+    """Queue a tray balloon from any module (the C# tray shows it)."""
+    return _queue(title, body, error=error)
+
+
 def notify_render(
     source: Path,
     out_dir: Path,

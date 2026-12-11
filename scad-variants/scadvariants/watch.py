@@ -16,6 +16,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable
 
+from . import cleanup, stlinfo
 from .analyzer import (
     ScadFile,
     analyze_scad,
@@ -85,6 +86,27 @@ def _stl_triangles(path: Path) -> int:
                 count += chunk.count(b"facet normal")
     except OSError:
         return 0
+
+
+
+def _record_measurements(entry: dict[str, Any], stl_file: Path) -> None:
+    """Store size, volume and surface area of an exported STL on its entry.
+
+    The measurement is skipped when the file has not changed since the last
+    run (``stl_sig``), so re-opening an unchanged render stays cheap.
+    """
+    try:
+        sig = stlinfo.signature(stl_file)
+    except OSError:
+        return
+    if entry.get("stl_sig") == sig and entry.get("dims_mm"):
+        return
+    entry["stl_sig"] = sig
+    for key in ("dims_mm", "volume_mm3", "area_mm2", "closed"):
+        entry.pop(key, None)
+    info = stlinfo.measure(stl_file)
+    if info is not None:
+        entry.update(stlinfo.to_manifest(info))
 
 
 def _complexity(
@@ -513,6 +535,7 @@ class Watcher:
         manifest_path = out_dir / "manifest.json"
         previous = _load_json(manifest_path)
         _clean_tmp(out_dir)
+        cleanup.forget(out_dir)  # a fresh render supersedes "previews were cleaned"
         rel = source.relative_to(self.root).as_posix()
         started = time.time()
         source_digest_before = _file_digest(source)
@@ -828,6 +851,7 @@ class Watcher:
                 except OSError:
                     entry["stl_bytes"] = 0
                 entry["triangles"] = _stl_triangles(stl_file)
+                _record_measurements(entry, stl_file)
 
         # Alias switch combinations that share exactly the same geometry.
         for group in groups:
@@ -853,6 +877,10 @@ class Watcher:
                     "rendered_at": rep_entry.get("rendered_at"),
                     "duration_s": rep_entry.get("duration_s"),
                 }
+                if with_stl:
+                    for field in ("dims_mm", "volume_mm3", "area_mm2", "closed"):
+                        if field in rep_entry:
+                            alias_entry[field] = rep_entry[field]
                 if rep_entry.get("key"):
                     alias_entry["key"] = rep_entry.get("key")
                 if rep_entry.get("error"):

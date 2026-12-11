@@ -6,6 +6,7 @@ Modes:
   open_gallery.py --reuse-tab <index.html>
   open_gallery.py --viewer <scad-viewer:...>
   open_gallery.py --ensure <scad-embed:...>
+  open_gallery.py --family <model.scad>   all versions of one model, compare
 """
 
 from __future__ import annotations
@@ -16,11 +17,14 @@ import urllib.parse
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
+from scadvariants import settings
 from scadvariants.browser import open_in_isolated
 from scadvariants.edge_preview import open_render as open_existing_render
+from scadvariants.families import split_name
 from scadvariants.gallery_server import (
     DEFAULT_PORT,
     ensure_server,
+    family_url,
     open_gallery_page,
     viewer_url,
 )
@@ -42,11 +46,7 @@ def setup_logging() -> None:
 
 
 def allowed(path: Path) -> bool:
-    roots = [
-        (Path.home() / "Downloads").resolve(),
-        PROJECT_DIR.parent.resolve(),
-    ]
-    return any(path == root or root in path.parents for root in roots)
+    return settings.is_allowed(path)
 
 
 def parse_target(arg: str) -> Path:
@@ -64,6 +64,16 @@ def parse_target(arg: str) -> Path:
     if not allowed(target):
         raise ValueError(f"path is outside allowed roots: {target}")
     return target
+
+
+def parse_family(arg: str) -> tuple[Path, str]:
+    """``(folder, base name)`` for any version of a model, e.g. ``holder_v3.scad``."""
+    path = Path(arg).expanduser().resolve()
+    if path.suffix.lower() != ".scad" or not path.is_file():
+        raise ValueError(f"not a .scad file: {path}")
+    if not allowed(path):
+        raise ValueError(f"path is outside allowed roots: {path}")
+    return path.parent, split_name(path.stem)[0]
 
 
 def parse_viewer(arg: str) -> tuple[Path, str]:
@@ -110,13 +120,13 @@ def main(argv: list[str] | None = None) -> int:
     setup_logging()
     args = list(sys.argv[1:] if argv is None else argv)
     mode = "gallery"
-    if args and args[0] in {"--reuse-tab", "--viewer", "--ensure"}:
+    if args and args[0] in {"--reuse-tab", "--viewer", "--ensure", "--family"}:
         mode = args[0][2:]
         args = args[1:]
     if len(args) != 1:
         show_error(
             "Usage: open_gallery.py "
-            "[--reuse-tab|--viewer|--ensure] <index.html | scad-gallery:...>"
+            "[--reuse-tab|--viewer|--ensure|--family] <index.html | scad-gallery:... | model.scad>"
         )
         return 2
 
@@ -135,6 +145,15 @@ def main(argv: list[str] | None = None) -> int:
             LOG.info("open viewer: %s", url)
             if not open_in_isolated(url, profile_name="browser-profile"):
                 show_error(f"Не удалось открыть 3D-просмотр:\n\n{url}")
+                return 1
+            return 0
+
+        if mode == "family":
+            folder, base = parse_family(args[0])
+            url = family_url(folder, base)
+            LOG.info("open versions: %s", url)
+            if not open_in_isolated(url, profile_name="browser-profile", app_mode=False):
+                show_error(f"Не удалось открыть список версий:\n\n{url}")
                 return 1
             return 0
 

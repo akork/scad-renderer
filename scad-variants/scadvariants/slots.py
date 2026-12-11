@@ -17,11 +17,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from . import settings
 from .paths import app_root
 from .theme import ACCENT, ACCENT_SOFT
 
 APP_ROOT = app_root()
-WORKSPACE_DIR = APP_ROOT
 DEFAULT_SLOTS_ROOT = Path.home() / "slicer-slots"
 SETTINGS_PATH = APP_ROOT / "scad-variants" / "state" / "ui-settings.json"
 # Compatibility defaults; runtime code uses slots_root() so the tray can change it.
@@ -71,18 +71,6 @@ def slots_page_path() -> Path:
     return slots_root() / "index.html"
 
 
-def set_slots_root(path: Path | str) -> Path:
-    root = Path(path).expanduser().resolve()
-    root.mkdir(parents=True, exist_ok=True)
-    data = _read_settings()
-    data["slots_root"] = str(root)
-    SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    tmp = SETTINGS_PATH.with_name(f".{SETTINGS_PATH.name}.{uuid.uuid4().hex[:8]}.tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, SETTINGS_PATH)
-    return root
-
-
 def _e(value: Any) -> str:
     import html
 
@@ -113,12 +101,7 @@ def slicer_label(slicer: str) -> str:
 
 
 def allowed_path(path: Path) -> bool:
-    roots = [
-        (Path.home() / "Downloads").resolve(),
-        WORKSPACE_DIR.resolve(),
-    ]
-    resolved = path.resolve()
-    return any(resolved == root or root in resolved.parents for root in roots)
+    return settings.is_allowed(path)
 
 
 def validate_name(name: str) -> str:
@@ -204,10 +187,6 @@ def _read_data() -> dict[str, dict[str, dict[str, Any]]]:
 
 def load_all_slots() -> dict[str, dict[str, dict[str, Any]]]:
     return _read_data()
-
-
-def load_slots(slicer: str = "orca") -> dict[str, dict[str, Any]]:
-    return dict(_read_data().get(valid_slicer(slicer), {}))
 
 
 def _save_data(data: dict[str, dict[str, dict[str, Any]]]) -> None:

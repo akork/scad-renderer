@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -19,7 +18,9 @@ def usage() -> int:
         "usage: SCADRenderer.exe "
         "render-file PATH | render-core ARGS... | gallery ARGS... | "
         "viewer URI | ensure URI | slot URI | slicer URI | serve [--port N] | "
-        "tray | watch-library [--root DIR] [--once] | view-stl PATH | "
+        "tray | watch-library [--root DIR]... [--once] | view-stl PATH | "
+        "stl-info FILE.stl... | family MODEL.scad | roots [list|add DIR|remove DIR] | "
+        "cleanup [--apply] [--keep-versions N] [--max-age-days D] [--usage] | "
         "install [--quiet] | uninstall [--quiet] | unregister [--quiet] | "
         "doctor",
         file=sys.stderr,
@@ -68,18 +69,7 @@ def launch_tray() -> int:
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         return 0
-    vbs = tray_dir / "tray-launch.vbs"
-    if not vbs.is_file():
-        return 1
-    subprocess.Popen(
-        [str(Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "wscript.exe"), str(vbs)],
-        cwd=str(tray_dir),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
-    return 0
+    return 1  # ScadTray.exe is not built: run packaging\build-release.ps1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -107,6 +97,10 @@ def main(argv: list[str] | None = None) -> int:
         from open_gallery import main as gallery_main
 
         return gallery_main(["--viewer", *args])
+    if mode == "family":
+        from open_gallery import main as gallery_main
+
+        return gallery_main(["--family", *args])
     if mode == "ensure":
         from open_gallery import main as gallery_main
 
@@ -147,6 +141,18 @@ def main(argv: list[str] | None = None) -> int:
         from scadvariants.library import view_stl
 
         return view_stl(Path(args[0]))
+    if mode == "roots":
+        from scadvariants.settings import roots_main
+
+        return roots_main(args)
+    if mode == "stl-info":
+        from scadvariants.stlinfo import main as stlinfo_main
+
+        return stlinfo_main(args)
+    if mode == "cleanup":
+        from scadvariants.cleanup import main as cleanup_main
+
+        return cleanup_main(args)
     if mode == "doctor":
         return doctor()
     if mode in {"version", "--version", "-v"}:

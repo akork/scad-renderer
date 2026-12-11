@@ -1,0 +1,108 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  python-tests:
+    name: Python tests (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, python: '3.10' }
+          - { os: ubuntu-latest, python: '3.13' }
+          - { os: windows-latest, python: '3.13' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: scad-variants/requirements.txt
+      - name: Install requirements
+        run: python -m pip install -r scad-variants/requirements.txt
+      - name: scad-variants tests
+        working-directory: scad-variants
+        run: python -m unittest discover -s tests
+      - name: scad-drop tests
+        working-directory: scad-drop
+        run: python -m unittest discover -s tests
+
+  # The C# sources and the PowerShell scripts cannot be built on a developer's Linux box,
+  # so this job is where a typo in them shows up. It uses the same script as the release build.
+  csharp-and-scripts:
+    name: C# build and PowerShell syntax
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile ScadRecent.exe and ScadTray.exe
+        shell: powershell
+        run: ./packaging/build-csharp.ps1 -OutDir "$env:RUNNER_TEMP\csharp"
+      - name: Parse every .ps1 file
+        shell: powershell
+        run: |
+          $problems = @()
+          Get-ChildItem -Path . -Recurse -Filter *.ps1 | ForEach-Object {
+              $tokens = $null
+              $parseErrors = $null
+              [System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$parseErrors) | Out-Null
+              foreach ($parseError in $parseErrors) {
+                  $problems += "$($_.FullName):$($parseError.Extent.StartLineNumber): $($parseError.Message)"
+              }
+          }
+          if ($problems.Count -gt 0) {
+              $problems | ForEach-Object { Write-Error $_ -ErrorAction Continue }
+              exit 1
+          }
+          Write-Output "All .ps1 files parse."
+      - uses: actions/upload-artifact@v4
+        with:
+          name: csharp-binaries
+          path: ${{ runner.temp }}/csharp/*.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  installer:
+    name: Installer (PyInstaller and Inno Setup)
+    needs: [python-tests, csharp-and-scripts]
+    if: github.event_name != 'pull_request'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: scad-variants/requirements.txt
+      - name: Install build requirements
+        run: python -m pip install -r scad-variants/requirements.txt pyinstaller
+      - name: Build the release folder
+        shell: powershell
+        run: ./packaging/build-release.ps1
+      - name: Build the installer
+        shell: powershell
+        run: |
+          $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path -LiteralPath $iscc)) {
+              choco install innosetup --no-progress -y
+          }
+          ./packaging/build-installer.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SCADRenderer-installer
+          path: release/SCADRendererSetup-*.exe
+          if-no-files-found: error
+          retention-days: 30

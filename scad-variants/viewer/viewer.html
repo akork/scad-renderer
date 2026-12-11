@@ -28,6 +28,11 @@
     position: fixed; z-index: 10; left: 16px; bottom: 14px; right: 16px;
     color: #94a3b8; font-size: 12px; pointer-events: none;
   }
+  #stl-info {
+    position: fixed; z-index: 10; left: 16px; bottom: 36px; right: 16px;
+    color: #cbd5e1; font-size: 13px; pointer-events: none; text-shadow: 0 1px 2px rgba(2, 6, 23, .8);
+  }
+  #stl-info:empty { display: none; }
   .tabs { display: none; gap: 5px; margin-left: 10px; }
   .tabs button {
     border: 1px solid rgba(148, 163, 184, .45); background: rgba(15, 23, 42, .8);
@@ -40,7 +45,7 @@
   }
   body.code-mode #code-panel { display: flex; }
   body.code-mode canvas { display: none; }
-  body.code-mode #reset, body.code-mode #spin, body.code-mode #hint { display: none; }
+  body.code-mode #reset, body.code-mode #spin, body.code-mode #hint, body.code-mode #stl-info { display: none; }
   .code-head {
     display: flex; align-items: center; gap: 10px; padding: 9px 16px;
     border-bottom: 1px solid rgba(148, 163, 184, .18); color: #cbd5e1; font-size: 12px;
@@ -173,6 +178,7 @@
   <div id="progress">Загрузка STL…</div>
 </div>
 <div id="error"></div>
+<div id="stl-info"></div>
 <div id="hint">Левая кнопка — вращение · колесо — масштаб · правая кнопка — сдвиг</div>
 
 <script src="/vendor/three.min.js"></script>
@@ -602,6 +608,48 @@
     errorBox.textContent = message;
   }
 
+  // Sizes, volume and mass.  The formulas mirror scadvariants/stlinfo.py:
+  // signed tetrahedra for the volume, triangle areas for the surface, and a
+  // first-order "walls + infill" guess for the printed mass.
+  const DENSITY_PLA = 1.24, INFILL = 0.2, WALL_MM = 1.2;
+  function ruNumber(value, digits) {
+    return value.toLocaleString("ru-RU", { maximumFractionDigits: digits, useGrouping: false });
+  }
+  function measureGeometry(geometry) {
+    const p = geometry.getAttribute("position").array;
+    let volume6 = 0, area2 = 0;
+    for (let i = 0; i + 8 < p.length; i += 9) {
+      const ax = p[i], ay = p[i + 1], az = p[i + 2];
+      const bx = p[i + 3], by = p[i + 4], bz = p[i + 5];
+      const cx = p[i + 6], cy = p[i + 7], cz = p[i + 8];
+      volume6 += ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx);
+      const ux = bx - ax, uy = by - ay, uz = bz - az, vx = cx - ax, vy = cy - ay, vz = cz - az;
+      const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      area2 += Math.sqrt(nx * nx + ny * ny + nz * nz);
+    }
+    return { volume: Math.abs(volume6) / 6, area: area2 / 2 };
+  }
+  function formatMass(grams) {
+    if (grams >= 1000) return ruNumber(grams / 1000, 2) + " кг";
+    if (grams >= 100) return ruNumber(grams, 0) + " г";
+    return ruNumber(grams, 1) + " г";
+  }
+  function describeModel(size, geometry) {
+    const measured = measureGeometry(geometry);
+    const solid = measured.volume / 1000 * DENSITY_PLA;
+    const shell = Math.min(measured.volume, measured.area * WALL_MM);
+    const printed = (shell + INFILL * (measured.volume - shell)) / 1000 * DENSITY_PLA;
+    const volume = measured.volume < 1000
+      ? ruNumber(measured.volume, 0) + " мм³"
+      : ruNumber(measured.volume / 1000, measured.volume < 100000 ? 1 : 0) + " см³";
+    return [
+      [size.x, size.y, size.z].map(function (v) { return ruNumber(v, 1); }).join(" × ") + " мм",
+      "объём " + volume,
+      "PLA ≈ " + formatMass(printed) + " при 20 % заполнения",
+      "сплошной ≈ " + formatMass(solid)
+    ].join(" · ");
+  }
+
   const loader = new THREE.STLLoader();
   loader.load(
     "model.stl?name=" + encodeURIComponent(modelName),
@@ -610,6 +658,11 @@
       const center = new THREE.Vector3();
       geometry.boundingBox.getCenter(center);
       geometry.translate(-center.x, -center.y, -center.z);
+      try {
+        const size = new THREE.Vector3();
+        geometry.boundingBox.getSize(size);
+        document.getElementById("stl-info").textContent = describeModel(size, geometry);
+      } catch (ignored) { /* the model is still shown without the numbers */ }
       geometry.computeBoundingSphere();
       radius = Math.max(geometry.boundingSphere.radius || 1, 0.001);
 
